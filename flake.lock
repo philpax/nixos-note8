@@ -1,0 +1,62 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1798263493,
+        "narHash": "sha256-Xzd94Vb2UCVgPn2bCJ3LAsga+oRiIb8/d8sUdNqcZNY=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "dc6ea0273c338051f4e9a3cbfc6f6525e1a04aa0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "postmarketos-note8": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792009939,
+        "narHash": "sha256-05IrLApxqJjkufHYBhE8heNRM6vA+qLZEFpK6CUZdfk=",
+        "owner": "athulkrishnan97",
+        "repo": "postmarketos-note8-RIL",
+        "rev": "649130a9e0b1ed1f3e7ea8fbacd3643d11475fbf",
+        "type": "github"
+      },
+      "original": {
+        "owner": "athulkrishnan97",
+        "repo": "postmarketos-note8-RIL",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "postmarketos-note8": "postmarketos-note8",
+        "uniloader-source": "uniloader-source"
+      }
+    },
+    "uniloader-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790465618,
+        "narHash": "sha256-28+cRadwOJSdyUd+W9hYrnkCOsd4J/Y3FjMqSPFm1FI=",
+        "owner": "ivoszbg",
+        "repo": "uniLoader",
+        "rev": "e8466561575ed4e2e23217b54b751ea30273549e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ivoszbg",
+        "repo": "uniLoader",
+        "rev": "e8466561575ed4e2e23217b54b751ea30273549e",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Sun, 27 Dec 2026 20:25:22 +0100
+Subject: [PATCH] greatlte: adapt the ported patches to Linux 7.4 APIs
+
+- phy-exynos5-usbdrd: set n_phy_cfg. Without it no PHY is created and
+  USB device mode does not work.
+- pci-exynos: PCIE_ATU_* is now ATU_*.
+- exynos8895-decon: drm_atomic_state is now drm_atomic_commit, reset is
+  replaced by atomic_create_state, and drm_fb_helper.h moved.
+- max17042_battery: enable_current_sense moved out of pdata.
+
+Model: claude-opus-5-6
+---
+ drivers/gpu/drm/bridge/exynos8895-decon.c | 24 +++++++++++------------
+ drivers/pci/controller/dwc/pci-exynos.c   |  6 +++---
+ drivers/phy/samsung/phy-exynos5-usbdrd.c  |  1 +
+ drivers/power/supply/max17042_battery.c   |  2 +-
+ 4 files changed, 17 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/bridge/exynos8895-decon.c b/drivers/gpu/drm/bridge/exynos8895-decon.c
+index 0e0f529..70ee3e5 100644
+--- a/drivers/gpu/drm/bridge/exynos8895-decon.c
++++ b/drivers/gpu/drm/bridge/exynos8895-decon.c
+@@ -37,6 +37,7 @@
+ #include <linux/regmap.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
++#include <drm/clients/drm_fbdev_helper.h>
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_bridge.h>
+ #include <drm/drm_bridge_connector.h>
+@@ -44,7 +45,6 @@
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_encoder.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_file.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
+@@ -769,7 +769,7 @@ static const u32 decon_plane_formats[] = {
+ };
+ 
+ static int decon_plane_atomic_check(struct drm_plane *plane,
+-				    struct drm_atomic_state *state)
++				    struct drm_atomic_commit *state)
+ {
+ 	struct drm_plane_state *plane_state =
+ 		drm_atomic_get_new_plane_state(state, plane);
+@@ -808,7 +808,7 @@ static void decon_plane_apply(struct exynos8895_decon *decon,
+ }
+ 
+ static void decon_plane_atomic_update(struct drm_plane *plane,
+-				      struct drm_atomic_state *state)
++				      struct drm_atomic_commit *state)
+ {
+ 	struct exynos8895_decon *decon = to_decon(plane->dev);
+ 	struct drm_plane_state *plane_state =
+@@ -826,7 +826,7 @@ static void decon_plane_atomic_update(struct drm_plane *plane,
+ }
+ 
+ static void decon_plane_atomic_disable(struct drm_plane *plane,
+-				       struct drm_atomic_state *state)
++				       struct drm_atomic_commit *state)
+ {
+ 	struct exynos8895_decon *decon = to_decon(plane->dev);
+ 
+@@ -847,7 +847,7 @@ static const struct drm_plane_funcs decon_plane_funcs = {
+ 	.update_plane = drm_atomic_helper_update_plane,
+ 	.disable_plane = drm_atomic_helper_disable_plane,
+ 	.destroy = drm_plane_cleanup,
+-	.reset = drm_atomic_helper_plane_reset,
++	.atomic_create_state = drm_atomic_helper_plane_create_state,
+ 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
+ 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
+ };
+@@ -857,7 +857,7 @@ static const struct drm_plane_funcs decon_plane_funcs = {
+ /* ------------------------------------------------------------------ */
+ 
+ static void decon_crtc_atomic_enable(struct drm_crtc *crtc,
+-				     struct drm_atomic_state *state)
++				     struct drm_atomic_commit *state)
+ {
+ 	struct exynos8895_decon *decon = to_decon(crtc->dev);
+ 	struct drm_display_mode *mode = &crtc->state->adjusted_mode;
+@@ -923,7 +923,7 @@ static void decon_crtc_atomic_enable(struct drm_crtc *crtc,
+ }
+ 
+ static void decon_crtc_atomic_disable(struct drm_crtc *crtc,
+-				      struct drm_atomic_state *state)
++				      struct drm_atomic_commit *state)
+ {
+ 	struct exynos8895_decon *decon = to_decon(crtc->dev);
+ 
+@@ -953,7 +953,7 @@ static void decon_crtc_atomic_disable(struct drm_crtc *crtc,
+ }
+ 
+ static void decon_crtc_atomic_flush(struct drm_crtc *crtc,
+-				    struct drm_atomic_state *state)
++				    struct drm_atomic_commit *state)
+ {
+ 	struct exynos8895_decon *decon = to_decon(crtc->dev);
+ 	struct drm_pending_vblank_event *event = crtc->state->event;
+@@ -1013,7 +1013,7 @@ static const struct drm_crtc_funcs decon_crtc_funcs = {
+ 	.set_config = drm_atomic_helper_set_config,
+ 	.destroy = drm_crtc_cleanup,
+ 	.page_flip = drm_atomic_helper_page_flip,
+-	.reset = drm_atomic_helper_crtc_reset,
++	.atomic_create_state = drm_atomic_helper_crtc_create_state,
+ 	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+ 	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+ 	.enable_vblank = decon_crtc_enable_vblank,
+@@ -1025,7 +1025,7 @@ static const struct drm_crtc_funcs decon_crtc_funcs = {
+ /* ------------------------------------------------------------------ */
+ 
+ static void decon_encoder_atomic_enable(struct drm_encoder *encoder,
+-					struct drm_atomic_state *state)
++					struct drm_atomic_commit *state)
+ {
+ 	dev_dbg(encoder->dev->dev, "encoder atomic_enable reached\n");
+ }
+@@ -1173,7 +1173,7 @@ static const struct drm_driver decon_drm_driver = {
+ };
+ 
+ static int decon_mode_config_atomic_check(struct drm_device *dev,
+-					  struct drm_atomic_state *state)
++					  struct drm_atomic_commit *state)
+ {
+ 	int ret = drm_atomic_helper_check(dev, state);
+ 
+@@ -1182,7 +1182,7 @@ static int decon_mode_config_atomic_check(struct drm_device *dev,
+ }
+ 
+ static int decon_mode_config_atomic_commit(struct drm_device *dev,
+-					   struct drm_atomic_state *state,
++					   struct drm_atomic_commit *state,
+ 					   bool nonblock)
+ {
+ 	dev_dbg(dev->dev, "atomic commit nonblock=%d\n", nonblock);
+diff --git a/drivers/pci/controller/dwc/pci-exynos.c b/drivers/pci/controller/dwc/pci-exynos.c
+index 78f6db9..1f1067e 100644
+--- a/drivers/pci/controller/dwc/pci-exynos.c
++++ b/drivers/pci/controller/dwc/pci-exynos.c
+@@ -357,7 +357,7 @@ static int exynos8895_pcie_host_init(struct dw_pcie_rp *pp)
+ 	 * the core's generic ATU offsets line up, otherwise the outbound
+ 	 * window is never programmed and endpoint BAR reads abort.
+ 	 */
+-	pci->atu_base = pci->dbi_base + PCIE_ATU_VIEWPORT + 4;
++	pci->atu_base = pci->dbi_base + ATU_VIEWPORT_BASE;
+ 
+ 	dev_info(ep->pci.dev, "DBG: perst+wlan_en assert\n");
+ 	gpiod_set_value_cansleep(ep->perst_gpio, 1);
+@@ -467,7 +467,7 @@ static void exynos8895_pcie_prog_mem_atu(struct dw_pcie *pci)
+ 	 *
+ 	 * idx0 stays reserved for config TLPs at 0x11bff000.
+ 	 */
+-	exynos_pcie_writel(pci->dbi_base, PCIE_ATU_REGION_DIR_OB | 1,
++	exynos_pcie_writel(pci->dbi_base, ATU_REGION_DIR_OB | 1,
+ 			   EXYNOS_ATU_VIEWPORT);
+ 	exynos_pcie_writel(pci->dbi_base, EXYNOS_ATU_TYPE_MEM, EXYNOS_ATU_CR1);
+ 	exynos_pcie_writel(pci->dbi_base, 0x11800000, EXYNOS_ATU_LOWER_BASE);
+@@ -480,7 +480,7 @@ static void exynos8895_pcie_prog_mem_atu(struct dw_pcie *pci)
+ 	dev_info(ep->pci.dev,
+ 		 "DBG: ATU ob win1 0x11800000-0x11afffff -> 0x11800000 (BAR2 low 3M)\n");
+ 
+-	exynos_pcie_writel(pci->dbi_base, PCIE_ATU_REGION_DIR_OB | 2,
++	exynos_pcie_writel(pci->dbi_base, ATU_REGION_DIR_OB | 2,
+ 			   EXYNOS_ATU_VIEWPORT);
+ 	exynos_pcie_writel(pci->dbi_base, EXYNOS_ATU_TYPE_MEM, EXYNOS_ATU_CR1);
+ 	exynos_pcie_writel(pci->dbi_base, 0x11b00000, EXYNOS_ATU_LOWER_BASE);
+diff --git a/drivers/phy/samsung/phy-exynos5-usbdrd.c b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+index 7f50ba8..0ac6072 100644
+--- a/drivers/phy/samsung/phy-exynos5-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+@@ -2302,6 +2302,7 @@ static const struct exynos5_usbdrd_phy_config phy_cfg_exynos8895[] = {
+ 
+ static const struct exynos5_usbdrd_phy_drvdata exynos8895_usbdrd_phy = {
+ 	.phy_cfg		= phy_cfg_exynos8895,
++	.n_phy_cfg		= ARRAY_SIZE(phy_cfg_exynos8895),
+ 	.phy_ops		= &exynos8895_usbdrd_phy_ops,
+ 	.pmu_offset_usbdrd0_phy	= EXYNOS5_USBDRD_PHY_CONTROL,
+ 	.clk_names		= exynos5_clk_names,
+diff --git a/drivers/power/supply/max17042_battery.c b/drivers/power/supply/max17042_battery.c
+index eaa7614..f55dc82 100644
+--- a/drivers/power/supply/max17042_battery.c
++++ b/drivers/power/supply/max17042_battery.c
+@@ -155,7 +155,7 @@ static int max17042_get_status(struct max17042_chip *chip, int *status)
+ 	 * current still tells charging from discharging.
+ 	 */
+ 	ret = power_supply_am_i_supplied(chip->battery);
+-	if (ret < 0 && !chip->pdata->enable_current_sense) {
++	if (ret < 0 && !chip->enable_current_sense) {
+ 		*status = POWER_SUPPLY_STATUS_UNKNOWN;
+ 		return 0;
+ 	}

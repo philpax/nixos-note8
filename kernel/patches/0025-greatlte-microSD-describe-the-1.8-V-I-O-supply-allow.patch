@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Sun, 27 Dec 2026 20:25:22 +0100
+Subject: [PATCH] greatlte: microSD: describe the 1.8 V I/O supply, allow power
+ cycling
+
+The device tree enabled UHS without a vqmmc supply, so CMD11 switched the
+card to 1.8 V signalling while the I/O rail stayed at 2.8 V. Cards then hang
+with error -110, and the always-on vmmc kept them hung across retries.
+
+Describe S2MPS17 LDO2 (0x3E, 1.8 V + 25 mV per step, set to 2.8 V by
+uniLoader) as vqmmc and let the MMC core control vmmc. The stock device tree
+gives 2.8 V for vmmc.
+
+Model: claude-opus-5-6
+---
+ .../boot/dts/exynos/exynos8895-greatlte.dts   | 20 +++++++++++--------
+ drivers/regulator/s2mps11.c                   |  7 +++++++
+ include/linux/mfd/samsung/s2mps17.h           |  2 ++
+ 3 files changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+index dafa0ec..4f027ad 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+@@ -192,12 +192,13 @@ reg_placeholder: regulator-0 {
+ 	tflash_pwr: regulator-tflash {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "tflash_en";
+-		regulator-min-microvolt = <3300000>;
+-		regulator-max-microvolt = <3300000>;
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
+ 		gpio = <&gpb1 1 GPIO_ACTIVE_HIGH>;
+ 		enable-active-high;
+-		regulator-always-on;
+ 		startup-delay-us = <100000>;
++		/* a card left in 1.8 V mode only recovers from a real power cycle */
++		off-on-delay-us = <100000>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&sd2_tflash_en>;
+ 	};
+@@ -257,14 +258,10 @@ &mmc {
+ 	cd-gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+ 	clock-frequency = <800000000>;
+ 	disable-wp;
+-	/*
+-	 * No SDR104: with the fixed sampling timing below (no per-card
+-	 * tuning) the ~166 MHz link throws command timeouts and read
+-	 * errors under sustained reads (the card itself reads cleanly).
+-	 */
+ 	sd-uhs-sdr50;
+ 
+ 	vmmc-supply = <&tflash_pwr>;
++	vqmmc-supply = <&tflash_io>;
+ 
+ 	samsung,dw-mshc-ciu-div = <3>;
+ 	samsung,dw-mshc-ddr-timing = <1 2>;
+@@ -476,6 +473,13 @@ charger: charger@69 {
+  * LDO32 (1.8 V, left on by the bootloader) and LDO33 (1.2 V DCVDD). */
+ &s2mps17_pmic {
+ 	regulators {
++		tflash_io: LDO2 {
++			regulator-name = "vqmmc";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-ramp-delay = <12000>;
++		};
++
+ 		codec_vdd_1p8: LDO32 {
+ 			regulator-name = "vdd_1p8_codec";
+ 			regulator-min-microvolt = <1800000>;
+diff --git a/drivers/regulator/s2mps11.c b/drivers/regulator/s2mps11.c
+index 2bcad65..3d7d2fe 100644
+--- a/drivers/regulator/s2mps11.c
++++ b/drivers/regulator/s2mps11.c
+@@ -1809,6 +1809,10 @@ static const struct linear_range s2mps17_buck_voltage_ranges[] = {
+ 	.enable_mask	= S2MPS17_ENABLE_MASK,				\
+ }
+ 
++static const struct linear_range s2mps17_ldo2_ranges[] = {
++	REGULATOR_LINEAR_RANGE(1800000, 0, 0x3f, 25000),
++};
++
+ static const struct linear_range s2mps17_ldo33_ranges[] = {
+ 	REGULATOR_LINEAR_RANGE(700000, 0, 0xff, 12500),
+ };
+@@ -1846,6 +1850,9 @@ static const struct regulator_desc s2mps17_regulators[] = {
+ 	 * B6CTRL - same offsets as the linear B1..B5/B7..B10 layout.
+ 	 */
+ 	regulator_desc_s2mps17_buck(6),
++	/* microSD I/O (vqmmc): 1.8 V for UHS signalling, 2.8 V otherwise */
++	S2MPS17_LDO_COMMON(S2MPS17_LDO2, "LDO2", S2MPS17_REG_L2CTRL,
++			   s2mps17_ldo2_ranges),
+ 	/* Audio codec 1.8 V / 1.2 V (LDO32 @0x5D / LDO33 @0x5E) and touch
+ 	 * screen supplies (LDO34 @0x5F / LDO35 @0x60); single ctrl reg:
+ 	 * vsel[5:0], enable[7:6].
+diff --git a/include/linux/mfd/samsung/s2mps17.h b/include/linux/mfd/samsung/s2mps17.h
+index bf0e340..bfce7e6 100644
+--- a/include/linux/mfd/samsung/s2mps17.h
++++ b/include/linux/mfd/samsung/s2mps17.h
+@@ -31,6 +31,7 @@
+ 
+ #define S2MPS17_REG_B1CTRL		0x19
+ #define S2MPS17_REG_B1OUT			0x1A
++#define S2MPS17_REG_L2CTRL		0x3E
+ #define S2MPS17_REG_L32CTRL		0x5D
+ #define S2MPS17_REG_L33CTRL		0x5E
+ #define S2MPS17_REG_L34CTRL		0x5F
+@@ -91,6 +92,7 @@ enum s2mps17_regulators {
+ 	S2MPS17_BUCK2,
+ 	S2MPS17_BUCK3,
+ 	S2MPS17_BUCK6,
++	S2MPS17_LDO2,
+ 	S2MPS17_LDO32,
+ 	S2MPS17_LDO33,
+ 	S2MPS17_LDO34,

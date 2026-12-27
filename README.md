@@ -1,0 +1,85 @@
+# NixOS on the Galaxy Note 8
+
+NixOS hardware support for the Samsung Galaxy Note 8 (SM-N950F, `greatlte`), with Linux 7.4. The system runs from a microSD card. Android stays on the internal storage, but its boot image is replaced.
+
+The hardware support comes from [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL) by athulkrishnan97. This repository ports its kernel patches from Linux 7.0 to 7.4 and packages the result as a NixOS module.
+
+## Status
+
+| Feature | State |
+| --- | --- |
+| Boot, SSH over USB and WiFi | Works |
+| microSD | Works at UHS SDR50, about 37 MB/s |
+| GPU | The driver loads at 546 MHz. Rendering is not tested. |
+| Display, touch, audio, Bluetooth | Drivers are present. Not tested. |
+| Charging | Limited to 500 mA |
+| Modem | The patches are not ported |
+
+There is no desktop yet, so the screen stays black.
+
+## Usage
+
+`nixosModules.default` contains the hardware support. The template is a minimal configuration that imports it.
+
+```sh
+nix flake init -t github:philpax/nixos-note8
+```
+
+The module adds two build outputs to the configuration:
+
+- `system.build.rootImage`: the root filesystem for the microSD card.
+- `system.build.bootImage`: the kernel, device tree, and initramfs for the `BOOT` partition. It uses `boot.kernelParams` and the device of `fileSystems."/"`.
+
+## Installation
+
+The build needs an x86_64 NixOS machine with `boot.binfmt.emulatedSystems = [ "aarch64-linux" ];`. The phone needs an unlocked bootloader.
+
+1. Set the SSH key in `configuration.nix`. The first login is over SSH.
+
+2. Build both images.
+
+   ```sh
+   nix build .#nixosConfigurations.note8.config.system.build.rootImage -o result-root
+   nix build .#nixosConfigurations.note8.config.system.build.bootImage -o result-boot
+   ```
+
+3. Create one partition on the microSD card and write the root image to it. This erases the card. Replace `sdX` with the card.
+
+   ```sh
+   echo 'start=4MiB, type=linux' | sudo sfdisk --label gpt /dev/sdX
+   sudo dd if=result-root of=/dev/sdX1 bs=4M conv=fsync status=progress
+   ```
+
+4. Put the card in the phone. Hold Power, Volume Down, and Bixby until the warning screen appears, then press Volume Up. Connect USB and flash the boot image.
+
+   ```sh
+   nix run nixpkgs#heimdall -- flash --BOOT result-boot
+   ```
+
+5. Connect with `ssh user@172.16.42.1`.
+
+To return to Android, flash the `BOOT` image from the stock firmware.
+
+## Updates
+
+```sh
+nixos-rebuild switch --flake .#note8 --target-host user@172.16.42.1 --sudo
+```
+
+A change to the kernel or its parameters also needs a new boot image. This command restarts the phone into download mode, ready for heimdall:
+
+```sh
+sudo systemctl reboot --reboot-argument=download
+```
+
+## Debugging
+
+If the initramfs does not find the root filesystem, it opens a root shell on USB after 15 seconds. `nc 172.16.42.1 23` connects to it, and `reboot-download` restarts the phone into download mode. The `debug-boot-image` package always stops in this shell.
+
+## Credits
+
+- [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, and research. The build also downloads the Samsung and Broadcom firmware from there.
+- [uniLoader](https://github.com/ivoszbg/uniLoader): bootloader shim.
+- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, and the Nix code.
+
+The kernel patches are licensed under GPL-2.0.
