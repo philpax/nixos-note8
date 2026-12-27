@@ -77,6 +77,13 @@ in
     HandlePowerKeyLongPress = mkDefault "poweroff";
   };
 
+  # Suspend is not tested with this kernel. Desktops suspend an idle device by default, and a phone
+  # that does not wake up needs a forced restart.
+  systemd.sleep.settings.Sleep = {
+    AllowSuspend = mkDefault false;
+    AllowHibernation = mkDefault false;
+  };
+
   # The initramfs creates the USB network and leaves it running.
   systemd.network = {
     enable = true;
@@ -125,6 +132,10 @@ in
       echo 13900000.gpu > bind
     '';
   };
+
+  # Mesa draws no text, icons, or rounded corners for the GL and Vulkan renderers of GTK 4 on the
+  # Mali-G71. The bug is present in Mesa 26.3.3.
+  environment.sessionVariables.GSK_RENDERER = mkDefault "cairo";
 
   # Each frequency change locks a CPU PLL again. schedutil's default rate limit follows from the
   # latency that the driver reports and gives about 300 changes per second.

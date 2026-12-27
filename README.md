@@ -10,12 +10,14 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | --- | --- |
 | Boot, SSH over USB and WiFi | Works |
 | microSD | Works at UHS SDR50, about 37 MB/s |
-| GPU | The driver loads at 546 MHz. Rendering is not tested. |
-| Display, touch, audio, Bluetooth | Drivers are present. Not tested. |
+| Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. |
+| GTK 4 | Renders on the CPU, because Mesa draws no text on this GPU |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
+| Suspend | Disabled. Not tested with this kernel. |
+| Audio, Bluetooth | Drivers are present. Not tested. |
 | Modem | The patches are not ported |
 
-There is no desktop yet, so the screen stays black.
+The module does not select a desktop. With Phosh, `services.desktopManager.phosh.phocConfig.outputs.DSI-1.scale = 3;` gives a usable size.
 
 ## Usage
 
