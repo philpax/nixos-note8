@@ -7,6 +7,7 @@
   firmware,
   mkBootImage,
   buildPkgs,
+  postmarketos-note8,
 }:
 {
   config,
@@ -31,7 +32,12 @@ let
       config.fileSystems."/".device;
 in
 {
-  imports = [ (import ./image.nix { inherit buildPkgs; }) ];
+  imports = [
+    (import ./image.nix { inherit buildPkgs; })
+    (import ./charging.nix {
+      greatlte-charging = pkgs.callPackage ./charging-package.nix { inherit postmarketos-note8; };
+    })
+  ];
 
   nixpkgs.hostPlatform = mkDefault "aarch64-linux";
 

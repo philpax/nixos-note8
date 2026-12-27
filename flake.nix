@@ -41,7 +41,12 @@
     in
     {
       nixosModules.default = import ./module {
-        inherit kernel firmware mkBootImage;
+        inherit
+          kernel
+          firmware
+          mkBootImage
+          postmarketos-note8
+          ;
         buildPkgs = pkgs;
       };
 

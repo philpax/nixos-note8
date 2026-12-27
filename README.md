@@ -12,7 +12,7 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | microSD | Works at UHS SDR50, about 37 MB/s |
 | GPU | The driver loads at 546 MHz. Rendering is not tested. |
 | Display, touch, audio, Bluetooth | Drivers are present. Not tested. |
-| Charging | Limited to 500 mA |
+| Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Modem | The patches are not ported |
 
 There is no desktop yet, so the screen stays black.
@@ -78,7 +78,7 @@ If the initramfs does not find the root filesystem, it opens a root shell on USB
 
 ## Credits
 
-- [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, and research. The build also downloads the Samsung and Broadcom firmware from there.
+- [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, charging service, and research. The build also downloads the Samsung and Broadcom firmware from there.
 - [uniLoader](https://github.com/ivoszbg/uniLoader): bootloader shim.
 - `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, and the Nix code.
 
