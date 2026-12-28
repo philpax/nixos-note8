@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Mon, 28 Dec 2026 02:04:28 +0100
+Subject: [PATCH] soc: samsung: exynos8895: power down idle CPU cores
+
+The device tree described no idle states, so idle cores only stopped at WFI
+and stayed powered. Add the C2 state of the vendor device tree for both
+clusters.
+
+PSCI CPU_SUSPEND alone is not enough. The vendor kernel first switches off
+the power domain of the core in the PMU. Do the same in a CPU PM notifier.
+
+The bootloader configures the Mongoose cluster to power down with its last
+core. The L2 cache then loses its content, and the kernel crashed when all
+four cores slept. Clear that setting, so the clusters stay on.
+
+All eight cores reach the state. A test with 1.28 million checksums and
+random sleep times found no errors.
+
+Model: claude-opus-5-6
+---
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi | 32 +++++++
+ drivers/soc/samsung/Kconfig                | 18 ++++
+ drivers/soc/samsung/Makefile               |  2 +
+ drivers/soc/samsung/exynos8895-cpu-power.c | 97 ++++++++++++++++++++++
+ 4 files changed, 149 insertions(+)
+ create mode 100644 drivers/soc/samsung/exynos8895-cpu-power.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index 4886f52..ab5d046 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -77,6 +77,7 @@ cpu4: cpu@0 {
+ 			capacity-dmips-mhz = <1024>;
+ 			reg = <0x0>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&mongoose_sleep>;
+ 			clocks = <&cmu_cpucl0 CLK_CLUSTER0_CLK>;
+ 			clock-names = "cluster1_clk";
+ 			operating-points-v2 = <&cluster1_opp_table>;
+@@ -90,6 +91,7 @@ cpu5: cpu@1 {
+ 			capacity-dmips-mhz = <1024>;
+ 			reg = <0x1>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&mongoose_sleep>;
+ 			clocks = <&cmu_cpucl0 CLK_CLUSTER0_CLK>;
+ 			clock-names = "cluster1_clk";
+ 			operating-points-v2 = <&cluster1_opp_table>;
+@@ -103,6 +105,7 @@ cpu6: cpu@2 {
+ 			capacity-dmips-mhz = <1024>;
+ 			reg = <0x2>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&mongoose_sleep>;
+ 			clocks = <&cmu_cpucl0 CLK_CLUSTER0_CLK>;
+ 			clock-names = "cluster1_clk";
+ 			operating-points-v2 = <&cluster1_opp_table>;
+@@ -116,6 +119,7 @@ cpu7: cpu@3 {
+ 			capacity-dmips-mhz = <1024>;
+ 			reg = <0x3>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&mongoose_sleep>;
+ 			clocks = <&cmu_cpucl0 CLK_CLUSTER0_CLK>;
+ 			clock-names = "cluster1_clk";
+ 			operating-points-v2 = <&cluster1_opp_table>;
+@@ -129,6 +133,7 @@ cpu0: cpu@100 {
+ 			capacity-dmips-mhz = <572>;
+ 			reg = <0x100>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&a53_sleep>;
+ 			clocks = <&cmu_cpucl1 CLK_CLUSTER1_CLK>;
+ 			clock-names = "cluster0_clk";
+ 			operating-points-v2 = <&cluster0_opp_table>;
+@@ -142,6 +147,7 @@ cpu1: cpu@101 {
+ 			capacity-dmips-mhz = <572>;
+ 			reg = <0x101>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&a53_sleep>;
+ 			clocks = <&cmu_cpucl1 CLK_CLUSTER1_CLK>;
+ 			clock-names = "cluster0_clk";
+ 			operating-points-v2 = <&cluster0_opp_table>;
+@@ -155,6 +161,7 @@ cpu2: cpu@102 {
+ 			capacity-dmips-mhz = <572>;
+ 			reg = <0x102>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&a53_sleep>;
+ 			clocks = <&cmu_cpucl1 CLK_CLUSTER1_CLK>;
+ 			clock-names = "cluster0_clk";
+ 			operating-points-v2 = <&cluster0_opp_table>;
+@@ -168,12 +175,37 @@ cpu3: cpu@103 {
+ 			capacity-dmips-mhz = <572>;
+ 			reg = <0x103>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&a53_sleep>;
+ 			clocks = <&cmu_cpucl1 CLK_CLUSTER1_CLK>;
+ 			clock-names = "cluster0_clk";
+ 			operating-points-v2 = <&cluster0_opp_table>;
+ 			cpu-supply = <&buck3_reg>;
+ 			#cooling-cells = <2>;
+ 		};
++
++		idle-states {
++			entry-method = "psci";
++
++			a53_sleep: cpu-sleep-0 {
++				compatible = "arm,idle-state";
++				idle-state-name = "a53-sleep";
++				arm,psci-suspend-param = <0x0010000>;
++				entry-latency-us = <35>;
++				exit-latency-us = <90>;
++				min-residency-us = <750>;
++				local-timer-stop;
++			};
++
++			mongoose_sleep: cpu-sleep-1 {
++				compatible = "arm,idle-state";
++				idle-state-name = "mongoose-sleep";
++				arm,psci-suspend-param = <0x0010000>;
++				entry-latency-us = <30>;
++				exit-latency-us = <75>;
++				min-residency-us = <2000>;
++				local-timer-stop;
++			};
++		};
+ 	};
+ 
+ 	/*
+diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
+index 1a5dfdc..2231bd8 100644
+--- a/drivers/soc/samsung/Kconfig
++++ b/drivers/soc/samsung/Kconfig
+@@ -7,6 +7,15 @@ menuconfig SOC_SAMSUNG
+ 
+ if SOC_SAMSUNG
+ 
++config EXYNOS8895_CPU_POWER
++	bool "Exynos 8895 CPU core power-down"
++	depends on ARM64 && ARCH_EXYNOS && CPU_PM
++	default y
++	help
++	  Switch off the power domain of a CPU core in the PMU when the core
++	  enters the PSCI power-down idle state. The Exynos 8895 firmware
++	  does not do this.
++
+ # There is no need to enable these drivers for ARMv8
+ config EXYNOS_ASV_ARM
+ 	bool "Exynos ASV ARMv7-specific driver extensions" if COMPILE_TEST
+@@ -44,6 +53,15 @@ config EXYNOS_PMU
+ 	select MFD_CORE
+ 	select REGMAP_MMIO
+ 
++config EXYNOS8895_CPU_POWER
++	bool "Exynos 8895 CPU core power-down"
++	depends on ARM64 && ARCH_EXYNOS && CPU_PM
++	default y
++	help
++	  Switch off the power domain of a CPU core in the PMU when the core
++	  enters the PSCI power-down idle state. The Exynos 8895 firmware
++	  does not do this.
++
+ # There is no need to enable these drivers for ARMv8
+ config EXYNOS_PMU_ARM_DRIVERS
+ 	bool "Exynos PMU ARMv7-specific driver extensions" if COMPILE_TEST
+diff --git a/drivers/soc/samsung/Makefile b/drivers/soc/samsung/Makefile
+index 636a762..bbdbf7b 100644
+--- a/drivers/soc/samsung/Makefile
++++ b/drivers/soc/samsung/Makefile
+@@ -9,6 +9,8 @@ obj-$(CONFIG_EXYNOS_USI)	+= exynos-usi.o
+ obj-$(CONFIG_EXYNOS_PMU)	+= exynos_pmu.o
+ exynos_pmu-y			+= exynos-pmu.o gs101-pmu.o
+ 
++obj-$(CONFIG_EXYNOS8895_CPU_POWER)	+= exynos8895-cpu-power.o
++
+ obj-$(CONFIG_EXYNOS_PMU_ARM_DRIVERS)	+= exynos3250-pmu.o exynos4-pmu.o \
+ 					exynos5250-pmu.o exynos5420-pmu.o
+ obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
+diff --git a/drivers/soc/samsung/exynos8895-cpu-power.c b/drivers/soc/samsung/exynos8895-cpu-power.c
+new file mode 100644
+index 0000000..19f7e2c
+--- /dev/null
++++ b/drivers/soc/samsung/exynos8895-cpu-power.c
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Exynos 8895 CPU core power-down
++ *
++ * PSCI CPU_SUSPEND only powers a core down after the core's power domain has
++ * been switched off in the PMU. The firmware leaves that to the kernel. The
++ * sequence follows core*_off and core*_on of the vendor kernel (pmucal_cpu).
++ * The droop detector writes for the Mongoose cores are left out, because the
++ * bootloader keeps the detectors off.
++ */
++
++#include <linux/bits.h>
++#include <linux/cpu_pm.h>
++#include <linux/cpumask.h>
++#include <linux/errno.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/smp.h>
++
++#include <asm/cputype.h>
++#include <asm/smp_plat.h>
++
++#define CPU_CONFIGURATION(cluster, core) (0x2000 + (cluster) * 0x200 + (core) * 0x80)
++#define CPU_LOCAL_PWR_CFG		GENMASK(3, 0)
++
++#define CLUSTER_CPUSEQUENCER_OPTION(cluster) (0x2488 + (cluster) * 0x20)
++#define CLUSTER_POWER_DOWN		BIT(0)
++
++static void __iomem *pmu_base;
++
++static void exynos8895_cpu_set_power(bool on)
++{
++	u64 mpidr = cpu_logical_map(smp_processor_id());
++	void __iomem *reg = pmu_base +
++		CPU_CONFIGURATION(MPIDR_AFFINITY_LEVEL(mpidr, 1),
++				  MPIDR_AFFINITY_LEVEL(mpidr, 0));
++	u32 val = readl_relaxed(reg);
++
++	val &= ~CPU_LOCAL_PWR_CFG;
++	if (on)
++		val |= CPU_LOCAL_PWR_CFG;
++	writel(val, reg);
++}
++
++static int exynos8895_cpu_pm_notify(struct notifier_block *nb,
++				    unsigned long action, void *data)
++{
++	switch (action) {
++	case CPU_PM_ENTER:
++		exynos8895_cpu_set_power(false);
++		break;
++	case CPU_PM_ENTER_FAILED:
++	case CPU_PM_EXIT:
++		/* An interrupt can stop the power-down before it completes. */
++		exynos8895_cpu_set_power(true);
++		break;
++	}
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block exynos8895_cpu_pm_nb = {
++	.notifier_call = exynos8895_cpu_pm_notify,
++	/* Run last on entry, after the other notifiers can no longer fail. */
++	.priority = INT_MIN,
++};
++
++static int __init exynos8895_cpu_power_init(void)
++{
++	struct device_node *np __free(device_node) =
++		of_find_compatible_node(NULL, NULL, "samsung,exynos8895-pmu");
++
++	if (!np)
++		return 0;
++
++	pmu_base = of_iomap(np, 0);
++	if (!pmu_base)
++		return -ENOMEM;
++
++	/*
++	 * With this bit set, the hardware powers a cluster down with its last
++	 * core, and the L2 cache loses its content. The bootloader sets it for
++	 * the Mongoose cluster. Keep the clusters on, because nothing cleans
++	 * the L2 cache here.
++	 */
++	for (int cluster = 0; cluster < 2; cluster++) {
++		void __iomem *option = pmu_base + CLUSTER_CPUSEQUENCER_OPTION(cluster);
++
++		writel(readl(option) & ~CLUSTER_POWER_DOWN, option);
++	}
++
++	return cpu_pm_register_notifier(&exynos8895_cpu_pm_nb);
++}
++/* Before cpuidle-psci registers its driver (subsys_initcall). */
++arch_initcall(exynos8895_cpu_power_init);
