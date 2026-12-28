@@ -1,0 +1,45 @@
+From 20b949fdc25fa7e4219aace2a760f5d40536d261 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Mon, 28 Dec 2026 03:20:00 +0100
+Subject: [PATCH] drm/bridge: exynos8895-decon: release buffers that have been
+ mapped
+
+The DRM core takes a reference to a GEM object for each mapping and leaves
+it to the object's vm_ops to drop it. The driver set no vm_ops, so a buffer
+that had been mapped once, directly or through its dma-buf, was never freed.
+
+Each one kept up to 17 MB of the 384 MB CMA region. Once the region was full,
+a compositor could not allocate buffers for its effects, and the screen could
+not be turned on again after it had been off.
+
+Model: claude-opus-5-6
+---
+ drivers/gpu/drm/bridge/exynos8895-decon.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/gpu/drm/bridge/exynos8895-decon.c b/drivers/gpu/drm/bridge/exynos8895-decon.c
+index 70ee3e5..0e31d69 100644
+--- a/drivers/gpu/drm/bridge/exynos8895-decon.c
++++ b/drivers/gpu/drm/bridge/exynos8895-decon.c
+@@ -162,11 +162,18 @@ static struct sg_table *decon_gem_get_sg_table(struct drm_gem_object *obj)
+ 	return sgt;
+ }
+ 
++/* The DRM core takes a reference for each mapping, and these drop it. */
++static const struct vm_operations_struct decon_gem_vm_ops = {
++	.open = drm_gem_vm_open,
++	.close = drm_gem_vm_close,
++};
++
+ static const struct drm_gem_object_funcs decon_gem_funcs = {
+ 	.free = decon_gem_free,
+ 	.vmap = decon_gem_vmap,
+ 	.mmap = decon_gem_mmap,
+ 	.get_sg_table = decon_gem_get_sg_table,
++	.vm_ops = &decon_gem_vm_ops,
+ };
+ 
+ static struct exynos8895_decon_gem *decon_gem_create(struct drm_device *drm,
+-- 
+2.56.1
+

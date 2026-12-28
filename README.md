@@ -83,6 +83,6 @@ If the initramfs does not find the root filesystem, it opens a root shell on USB
 
 - [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, charging service, and research. The build also downloads the Samsung and Broadcom firmware from there.
 - [uniLoader](https://github.com/ivoszbg/uniLoader): bootloader shim.
-- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle and voltage drivers, and the Nix code.
+- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle and voltage drivers, the display memory fix, and the Nix code.
 
 The kernel patches are licensed under GPL-2.0.
