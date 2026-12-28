@@ -34,6 +34,7 @@ in
 {
   imports = [
     (import ./image.nix { inherit buildPkgs; })
+    (import ./audio.nix { inherit postmarketos-note8; })
     (import ./charging.nix {
       greatlte-charging = pkgs.callPackage ./charging-package.nix { inherit postmarketos-note8; };
     })

@@ -15,7 +15,8 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Suspend | Disabled. Not tested with this kernel. |
-| Audio, Bluetooth | Drivers are present. Not tested. |
+| Audio | The loudspeaker works at 48 kHz, without the speaker protection of the stock firmware. The earpiece and the headphones are routed but not tested. The microphones are not routed. |
+| Bluetooth | The driver is present. Not tested. |
 | Modem | The patches are not ported |
 
 The module does not select a desktop. With Phosh, `services.desktopManager.phosh.phocConfig.outputs.DSI-1.scale = 3;` gives a usable size.
