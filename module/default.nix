@@ -133,9 +133,8 @@ in
     '';
   };
 
-  # Mesa draws no text, icons, or rounded corners for the GL and Vulkan renderers of GTK 4 on the
-  # Mali-G71. The bug is present in Mesa 26.3.3.
-  environment.sessionVariables.GSK_RENDERER = mkDefault "cairo";
+  # Above the default of NixOS, which is a mkDefault, and below a definition in the configuration.
+  hardware.graphics.package = lib.mkOverride 900 (pkgs.callPackage ../mesa { });
 
   # Each frequency change locks a CPU PLL again. schedutil's default rate limit follows from the
   # latency that the driver reports and gives about 300 changes per second.

@@ -1,0 +1,186 @@
+From 01ab6fbb3dc1a23cc10868b960edb4bbb7e9111a Mon Sep 17 00:00:00 2001
+From: Karp Arabachyan <karpacho8@gmail.com>
+Date: Wed, 16 Dec 2026 17:55:18 +0300
+Subject: [PATCH] pan/bi: Use DELTA/DAVG for derivatives on G71
+
+On G71, text in GTK4 disappears and rounded corners are drawn as
+blurry squares.
+
+Bifrost computes derivatives with CLPER: it reads the value from the
+neighbouring lane in the quad and subtracts its own. Before v7.2 the
+simpler CLPER_OLD form is used. G71 has no CLPER in any form and
+CLPER_OLD reads zero, so every derivative evaluates to the negated
+input value.
+
+Replace the BIFROST_LIMITED_CLPER bit in bi_quirks.h with a two-bit
+derivative level field. The levels are ordered from best to worst:
+CLPER_FULL (full CLPER, v7.2+), CLPER_LIMITED (CLPER_OLD only,
+v6.1-v7.1 and v7 without a model), DELTA (G71: v6.0 with a known
+model) and NONE (v6 without a model). bifrost_get_quirks() assigns the
+level once, in a single if/else chain. Readers compare levels instead
+of testing bits: bi_clper() and the bi_pack.c checks use CLPER_OLD at
+CLPER_LIMITED, and CLPER only at the full level.
+
+On G71, pan_nir_lower_subgroups no longer lowers coarse derivatives to
+quad_broadcast, since G71 has its own coarse derivatives (DAVG), like
+Midgard. At the DELTA level the backend emits DELTA for fine
+derivatives and DAVG(DELTA) for coarse ones. ddx_coarse and ddy_coarse
+reach bi_emit_derivative() again, but only on G71 and in precompiled
+v6 shaders.
+
+Precompiled v6 shaders have no model and also run on G72, which may
+lack DELTA and DAVG. They get the NONE level, and bi_emit_derivative()
+asserts if such a shader uses derivatives.
+
+Shuffles and subgroup operations still go through CLPER_OLD and remain
+broken on G71. In builds with asserts, such shaders now stop at the
+check in bi_pack.c.
+
+Tested on r0p0 only: SM-T510 (Mali-G71 MP2). Derivative tests pass
+20/20, including a derivative inside a loop; float error is around
+6e-08. Coarse derivatives are not reachable from GL because Panfrost
+does not expose ARB_derivative_control; they were tested with a test
+build that forces derivatives to be coarse.
+
+Closes: https://gitlab.freedesktop.org/mesa/mesa/-/work_items/17274
+Assisted-by: LLM
+Signed-off-by: Karp Arabachyan <karpacho8@gmail.com>
+Reviewed-by: Erik Faye-Lund <erik.faye-lund@arm.com>
+[backport to 26.3: keep the coarse derivatives that this version already has]
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47519>
+---
+diff -ru a/src/panfrost/compiler/bifrost/bifrost/bi_pack.c b/src/panfrost/compiler/bifrost/bifrost/bi_pack.c
+--- a/src/panfrost/compiler/bifrost/bifrost/bi_pack.c
++++ b/src/panfrost/compiler/bifrost/bifrost/bi_pack.c
+@@ -612,9 +612,10 @@
+        * instruction. Check we use the right one for the target.
+        */
+       if (add && add->op == BI_OPCODE_CLPER_OLD_I32)
+-         assert(ctx->quirks & BIFROST_LIMITED_CLPER);
++         assert((ctx->quirks & BIFROST_DERIV_MASK) ==
++                BIFROST_DERIV_CLPER_LIMITED);
+       else if (add && add->op == BI_OPCODE_CLPER_I32)
+-         assert(!(ctx->quirks & BIFROST_LIMITED_CLPER));
++         assert((ctx->quirks & BIFROST_DERIV_MASK) == BIFROST_DERIV_CLPER_FULL);
+    }
+ 
+    bool ec0_packed = bi_ec0_packed(clause->tuple_count);
+diff -ru a/src/panfrost/compiler/bifrost/bifrost_compile.c b/src/panfrost/compiler/bifrost/bifrost_compile.c
+--- a/src/panfrost/compiler/bifrost/bifrost_compile.c
++++ b/src/panfrost/compiler/bifrost/bifrost_compile.c
+@@ -1392,7 +1392,8 @@
+ static bi_index
+ bi_clper(bi_builder *b, bi_index s0, bi_index s1, enum bi_lane_op lop)
+ {
+-   if (b->shader->quirks & BIFROST_LIMITED_CLPER) {
++   if ((b->shader->quirks & BIFROST_DERIV_MASK) ==
++       BIFROST_DERIV_CLPER_LIMITED) {
+       if (lop == BI_LANE_OP_XOR) {
+          bi_index lane_id = bi_fau(BIR_FAU_LANE_ID, false);
+          s1 = bi_lshift_xor_i32(b, lane_id, s1, bi_imm_u8(0));
+@@ -1408,6 +1409,39 @@
+ }
+ 
+ static void
++bi_emit_delta(bi_builder *b, bi_index dst, bi_index s0, unsigned sz,
++              unsigned axis, bool coarse)
++{
++   if (coarse) {
++      bi_index delta = bi_temp(b->shader);
++
++      if (axis == 1 && sz == 16) {
++         bi_delta_x_v2f16_to(b, delta, s0);
++         bi_davg_x_v2f16_to(b, dst, delta);
++      } else if (axis == 1) {
++         bi_delta_x_f32_to(b, delta, s0);
++         bi_davg_x_f32_to(b, dst, delta);
++      } else if (sz == 16) {
++         bi_delta_y_v2f16_to(b, delta, s0);
++         bi_davg_y_v2f16_to(b, dst, delta);
++      } else {
++         bi_delta_y_f32_to(b, delta, s0);
++         bi_davg_y_f32_to(b, dst, delta);
++      }
++   } else {
++      if (axis == 1 && sz == 16) {
++         bi_delta_x_v2f16_to(b, dst, s0);
++      } else if (axis == 1) {
++         bi_delta_x_f32_to(b, dst, s0);
++      } else if (sz == 16) {
++         bi_delta_y_v2f16_to(b, dst, s0);
++      } else {
++         bi_delta_y_f32_to(b, dst, s0);
++      }
++   }
++}
++
++static void
+ bi_emit_derivative(bi_builder *b, bi_index dst, nir_intrinsic_instr *instr,
+                    unsigned axis, bool coarse)
+ {
+@@ -1418,6 +1452,16 @@
+ 
+    unsigned sz = instr->def.bit_size;
+ 
++   unsigned deriv = b->shader->quirks & BIFROST_DERIV_MASK;
++   assert(deriv != BIFROST_DERIV_NONE &&
++          "Derivatives are unsupported on v6 without a known model "
++          "(precompiled shaders may run on G71, which lacks CLPER)");
++
++   if (deriv == BIFROST_DERIV_DELTA) {
++      bi_emit_delta(b, dst, s0, sz, axis, coarse);
++      return;
++   }
++
+    /* If all uses are fabs, the sign of the derivative doesn't matter. This is
+     * inherently based on fine derivatives so we can't do it for coarse.
+     */
+diff -ru a/src/panfrost/compiler/bifrost/bi_quirks.h b/src/panfrost/compiler/bifrost/bi_quirks.h
+--- a/src/panfrost/compiler/bifrost/bi_quirks.h
++++ b/src/panfrost/compiler/bifrost/bi_quirks.h
+@@ -17,13 +17,20 @@
+ 
+ #define BIFROST_NO_FP32_TRANSCENDENTALS (1 << 0)
+ 
+-/* Whether this GPU lacks support for the full form of the CLPER instruction.
+- * These GPUs use a simple encoding of CLPER that does not support
+- * inactive_result, subgroup_size, or lane_op. Using those features requires
+- * lowering to additional ALU instructions. The encoding forces inactive_result
+- * = zero, subgroup_size = subgroup4, and lane_op = none. */
+-
+-#define BIFROST_LIMITED_CLPER (1 << 1)
++/* Derivative support level, a two-bit field ordered from best to worst.
++ * This order follows from these being quirks: 0 (CLPER_FULL) is the lowest
++ * quirk level and 3 (NONE) the highest, i.e. the worst case.
++ *   CLPER_FULL:    full CLPER (v7.2+)
++ *   CLPER_LIMITED: CLPER_OLD only, no inactive_result/subgroup/lane_op
++ *   DELTA:         no CLPER, derivatives via DELTA/DAVG (G71)
++ *   NONE:          no derivatives (v6 precompiled, model unknown)
++ */
++
++#define BIFROST_DERIV_MASK          (3 << 1)
++#define BIFROST_DERIV_CLPER_FULL    (0 << 1)
++#define BIFROST_DERIV_CLPER_LIMITED (1 << 1)
++#define BIFROST_DERIV_DELTA         (2 << 1)
++#define BIFROST_DERIV_NONE          (3 << 1)
+ 
+ static inline unsigned
+ bifrost_get_quirks(unsigned arch, const struct pan_model *model)
+@@ -42,9 +49,14 @@
+    if (arch < 7 && arch_minor < 2)
+       quirks |= BIFROST_NO_FP32_TRANSCENDENTALS;
+ 
+-   /* Applies to archs before 7.2 */
+-   if (arch < 7 || (arch == 7 && arch_minor < 2))
+-      quirks |= BIFROST_LIMITED_CLPER;
++   if (arch == 6 && !model)
++      quirks |= BIFROST_DERIV_NONE;
++   else if (arch == 6 && arch_minor == 0)
++      quirks |= BIFROST_DERIV_DELTA;
++   else if (arch < 7 || (arch == 7 && arch_minor < 2))
++      quirks |= BIFROST_DERIV_CLPER_LIMITED;
++   else
++      quirks |= BIFROST_DERIV_CLPER_FULL;
+ 
+    return quirks;
+ }

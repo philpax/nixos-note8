@@ -12,7 +12,6 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | microSD | Works at UHS SDR50, about 37 MB/s |
 | Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. |
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
-| GTK 4 | Renders on the CPU, because Mesa draws no text on this GPU |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Suspend | Disabled. Not tested with this kernel. |
 | Audio, Bluetooth | Drivers are present. Not tested. |
@@ -35,7 +34,7 @@ The module adds two build outputs to the configuration:
 
 ## Installation
 
-The build needs an x86_64 NixOS machine with `boot.binfmt.emulatedSystems = [ "aarch64-linux" ];`. The phone needs an unlocked bootloader.
+The build needs an x86_64 NixOS machine with `boot.binfmt.emulatedSystems = [ "aarch64-linux" ];`. It compiles Mesa under emulation, because Mesa 26.3 calculates shader derivatives incorrectly on this GPU. This took 23 minutes with 16 threads. The phone needs an unlocked bootloader.
 
 1. Set the SSH key in `configuration.nix`. The first login is over SSH.
 
@@ -83,6 +82,7 @@ If the initramfs does not find the root filesystem, it opens a root shell on USB
 
 - [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, charging service, and research. The build also downloads the Samsung and Broadcom firmware from there.
 - [uniLoader](https://github.com/ivoszbg/uniLoader): bootloader shim.
+- Karp Arabachyan and Erik Faye-Lund: the [Mesa fix](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47519) for the Mali-G71, backported here.
 - `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle and voltage drivers, the display memory fix, and the Nix code.
 
-The kernel patches are licensed under GPL-2.0.
+The kernel patches are licensed under GPL-2.0, and the Mesa patches under MIT.
