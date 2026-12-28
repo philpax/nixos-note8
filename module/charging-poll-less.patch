@@ -1,0 +1,79 @@
+--- a/greatlte-charging
++++ b/greatlte-charging
+@@ -4,7 +4,7 @@
+ # The mainline kernel has no driver for the S2MM005 USB-C/PD controller and
+ # nothing sets the MAX77865 charger currents, which keep whatever the
+ # bootloader picked at power-on (and keep them across re-plugs). This loop
+-# checks the source about once a second and sets:
++# checks the source when it changes, and every 10 to 15 seconds, and sets:
+ #
+ #   USB PD           ask for the highest fixed PDO up to 9 V; input current
+ #                    min(PDO current, 15 W / V); charge current up to 2.35 A
+@@ -69,11 +69,26 @@
+ 
+ min() { [ $1 -lt $2 ] && echo $1 || echo $2; }
+ 
++# Waits for $1 checks, $2 seconds apart, or until the charger is plugged in or unplugged. It only uses
++# shell builtins, so it starts no processes. Nothing writes to the pipe, so read is the timer.
++exec 9<> <(:)
++pause() {
++	left=$1
++	while [ $left -gt 0 ]; do
++		read -r -t $2 -u 9 _
++		now=; read -r now 2>/dev/null < $ONLINE
++		[ "$now" = "$online" ] || return
++		left=$((left - 1))
++	done
++}
++
++settle=0; seen=
+ last=; tries=0; hot=0; cold=0; hold=0; pd_mv=5000; snk_at=0
+ while :; do
+ 	src=none; mv=5000; in=500; cc=500; pdos=; cur=0; rp=0; chgtyp=0
+ 
+-	if [ "$(cat $ONLINE 2>/dev/null)" = 1 ]; then
++	online=; read -r online 2>/dev/null < $ONLINE
++	if [ "$online" = 1 ]; then
+ 		src=usb
+ 		func=; [ -n "$PD_BUS" ] && func=$(pd_read 0x00 0x20 4)
+ 		if [ -n "$func" ] && [ $(( func & 0xff )) -eq 21 ]; then
+@@ -102,6 +117,7 @@
+ 				tries=$((tries + 1))
+ 				logger -t $TAG "PD: requesting PDO$best ($best_mv mV), now PDO$cur"
+ 				pd_select $best
++				settle=5
+ 			fi
+ 			pd_mv=$mv; hold=0
+ 		elif [ $pd_mv -gt 5000 ] && [ $hold -lt 5 ]; then
+@@ -154,9 +170,19 @@
+ 	apply $in $cc
+ 	state="$src ${mv}mV in=${in}mA charge=${cc}mA battery=${tc}C"
+ 	[ "$state" != "$last" ] && { logger -t $TAG "$state"; last=$state; }
++	[ "$src $mv" != "$seen" ] && { seen="$src $mv"; settle=5; }
+ 	# for the `charger` command (key=value, readable without root)
+ 	printf 'source=%s\nvbus_mv=%s\ninput_limit_ma=%s\ncharge_limit_ma=%s\nbattery_c=%s\npdos="%s"\npdo_selected=%s\nrp=%s\nbc12=%s\nupdated=%s\n' \
+ 		"$src" "$mv" "$in" "$cc" "$tc" "${pdos# }" "$cur" "$rp" "$chgtyp" "$(date +%s)" > $STATUS.tmp &&
+ 		mv $STATUS.tmp $STATUS
+-	sleep 1
++
++	# A new source takes a few seconds to negotiate. After that, only the temperature changes. The next
++	# plug starts at 500 mA, so it can wait for a slow check.
++	if [ $settle -gt 0 ]; then
++		settle=$((settle - 1)); pause 1 1
++	elif [ "$online" = 1 ]; then
++		pause 10 1
++	else
++		pause 3 5
++	fi
+ done
+--- a/charger
++++ b/charger
+@@ -31,7 +31,7 @@
+ 	*)           what=$source ;;
+ 	esac
+ 	age=$(( $(date +%s) - updated ))
+-	[ -n "$source" ] && [ $age -gt 5 ] && what="$what  [status ${age}s old - service stopped?]"
++	[ -n "$source" ] && [ $age -gt 30 ] && what="$what  [status ${age}s old - service stopped?]"
+ 
+ 	echo "Charger  $what"
+ 	if [ "$source" != none ] && [ -n "$source" ]; then
