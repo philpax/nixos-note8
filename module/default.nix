@@ -134,6 +134,12 @@ in
     '';
   };
 
+  # The kernel keeps the internal storage active, also when nothing uses it. That takes about 140 mA, a third
+  # of what the phone uses with the screen off. It now sleeps after two seconds without access.
+  services.udev.extraRules = ''
+    ACTION=="add|bind", SUBSYSTEM=="scsi", ENV{DEVTYPE}=="scsi_device", KERNELS=="11120000.ufs", ATTR{power/autosuspend_delay_ms}="2000", ATTR{power/control}="auto"
+  '';
+
   # Above the default of NixOS, which is a mkDefault, and below a definition in the configuration.
   hardware.graphics.package = lib.mkOverride 900 (pkgs.callPackage ../mesa { });
   # Mesa compresses window buffers in blocks that are 32 pixels wide. The Mali-G71 draws tiles of 16,
