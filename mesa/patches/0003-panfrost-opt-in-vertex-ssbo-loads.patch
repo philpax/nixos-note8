@@ -1,0 +1,39 @@
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index e123749..e9c00c1 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -63,6 +63,7 @@ static const struct debug_named_value panfrost_debug_options[] = {
+    {"yuv",        PAN_DBG_YUV,        "Tint YUV textures with blue for 1-plane and green for 2-plane"},
+    {"forcepack",  PAN_DBG_FORCE_PACK, "Pack AFBC textures progressively in the background"},
+    {"cs",         PAN_DBG_CS,         "Enable extra checks in command stream"},
++   {"vs_ssbo",    PAN_DBG_VS_SSBO,    "Expose one read-only vertex storage buffer on Bifrost (writes are unsafe)"},
+    DEBUG_NAMED_VALUE_END
+ };
+ /* clang-format on */
+@@ -609,6 +610,14 @@ panfrost_init_shader_caps(struct panfrost_screen *screen)
+       caps->supported_irs = (1 << PIPE_SHADER_IR_NIR);
+       caps->max_shader_buffers = allow_side_effects ? 16 : 0;
+       caps->max_shader_images = allow_side_effects ? PIPE_MAX_SHADER_IMAGES : 0;
++
++      /* Loads are safe under IDVS, only writes are not. GL has no read-only
++       * limit, so this is opt-in. With a limit of 1, the state tracker reserves
++       * no vertex atomic counter buffers.
++       */
++      if (i == MESA_SHADER_VERTEX && pan_is_bifrost(dev) &&
++          (dev->debug & PAN_DBG_VS_SSBO))
++         caps->max_shader_buffers = 1;
+    }
+ }
+ 
+diff --git a/src/panfrost/lib/pan_util.h b/src/panfrost/lib/pan_util.h
+index da09f1f..72737e4 100644
+--- a/src/panfrost/lib/pan_util.h
++++ b/src/panfrost/lib/pan_util.h
+@@ -33,6 +33,7 @@
+ #define PAN_DBG_YUV        0x20000
+ #define PAN_DBG_FORCE_PACK 0x40000
+ #define PAN_DBG_CS         0x80000
++#define PAN_DBG_VS_SSBO    0x100000
+ 
+ struct pan_blendable_format;
+ 

@@ -21,6 +21,8 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 
 The module does not select a desktop. With Phosh, `services.desktopManager.phosh.phocConfig.outputs.DSI-1.scale = 3;` gives a usable size.
 
+Mesa reports OpenGL 3.1 on this GPU and offers no storage buffers in vertex shaders, because writes to them are not safe there. A program that only reads one can run with `PAN_MESA_DEBUG=noafbc,vs_ssbo`. Ghostty also needs `MESA_GL_VERSION_OVERRIDE=4.3` and `MESA_GLSL_VERSION_OVERRIDE=430`.
+
 ## Usage
 
 `nixosModules.default` contains the hardware support. The template is a minimal configuration that imports it.
