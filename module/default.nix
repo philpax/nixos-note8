@@ -78,8 +78,8 @@ in
     HandlePowerKeyLongPress = mkDefault "poweroff";
   };
 
-  # Suspend is not tested with this kernel. Desktops suspend an idle device by default, and a phone
-  # that does not wake up needs a forced restart.
+  # Suspend works, but WiFi is off during it, and only the power key, the Bixby key, and the clock wake the
+  # phone. Desktops suspend an idle device by default, so a configuration has to allow this.
   systemd.sleep.settings.Sleep = {
     AllowSuspend = mkDefault false;
     AllowHibernation = mkDefault false;

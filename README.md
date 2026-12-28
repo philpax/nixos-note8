@@ -14,7 +14,7 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | S Pen | Works, with pressure, tilt, the button, and the switch in the slot |
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
-| Suspend | Disabled. Not tested with this kernel. |
+| Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. |
 | Audio | The loudspeaker works at 48 kHz, without the speaker protection of the stock firmware. The earpiece and the headphones are routed but not tested. The microphones are not routed. |
 | Bluetooth | The driver is present. Not tested. |
 | Modem | The patches are not ported |
