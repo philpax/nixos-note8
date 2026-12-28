@@ -1,0 +1,122 @@
+From d29eeee4c204e3e49d17591b247b40bde437e2f6 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Mon, 28 Dec 2026 04:48:49 +0100
+Subject: [PATCH 31/31] greatlte: add the S Pen digitizer
+
+The W9018 is on HSI2C_USI02_1 at address 0x56. GPE7-2 switches its supply,
+and GPA2-2 is its interrupt. It reports a pen in the slot on GPA2-1, which
+becomes a SW_PEN_INSERTED switch. The wiring and the orientation come from
+the stock device tree.
+
+Model: claude-opus-5-6
+---
+ .../boot/dts/exynos/exynos8895-greatlte.dts   | 72 +++++++++++++++++++
+ 1 file changed, 72 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+index 4f027ad..80d686c 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+@@ -148,6 +148,22 @@ ramoops@9f000000 {
+ 		};
+ 	};
+ 
++	/* The digitizer drives this line, so it is only valid while that has power. */
++	spen-slot {
++		compatible = "gpio-keys";
++		label = "S Pen slot";
++
++		pinctrl-0 = <&spen_detect>;
++		pinctrl-names = "default";
++
++		pen-insert-switch {
++			label = "Pen inserted";
++			linux,input-type = <EV_SW>;
++			linux,code = <SW_PEN_INSERTED>;
++			gpios = <&gpa2 1 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+ 
+@@ -203,6 +219,18 @@ tflash_pwr: regulator-tflash {
+ 		pinctrl-0 = <&sd2_tflash_en>;
+ 	};
+ 
++	/* S Pen digitizer power enable (SPEN_3P3_EN, gpe7-2), active high */
++	spen_3v3: regulator-spen {
++		compatible = "regulator-fixed";
++		regulator-name = "spen-3v3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&gpe7 2 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		/* the stock driver keeps the chip off for at least 10 ms */
++		off-on-delay-us = <10000>;
++	};
++
+ 	/* Bluetooth chip power enable (BT_EN, gpj1-7), active high */
+ 	regulator-bt {
+ 		compatible = "regulator-fixed";
+@@ -218,6 +246,36 @@ regulator-bt {
+ 	};
+ };
+ 
++/* S Pen digitizer bus: HSI2C_USI02_1 */
++&usi2 {
++	samsung,mode = <USI_MODE_I2C1>;
++	status = "okay";
++};
++
++&hsi2c_10 {
++	status = "okay";
++
++	digitizer@56 {
++		compatible = "wacom,w9018";
++		reg = <0x56>;
++
++		vdd-supply = <&spen_3v3>;
++		flash-mode-gpios = <&gpe7 4 GPIO_ACTIVE_HIGH>;
++
++		interrupt-parent = <&gpa2>;
++		interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
++
++		pinctrl-0 = <&spen_int>;
++		pinctrl-names = "default";
++
++		/* The long axis of the panel is the x axis of the chip. */
++		touchscreen-x-mm = <144>;
++		touchscreen-y-mm = <70>;
++		touchscreen-inverted-x;
++		touchscreen-swapped-x-y;
++	};
++};
++
+ &hsi2c_23 {
+ 	status = "okay";
+ 
+@@ -498,6 +556,20 @@ codec_vdd_1p2: LDO33 {
+ };
+ 
+ &pinctrl_alive {
++	spen_detect: spen-detect-pins {
++		samsung,pins = "gpa2-1";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
++	};
++
++	spen_int: spen-int-pins {
++		samsung,pins = "gpa2-2";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
++	};
++
+ 	codec_irq: codec-irq-pins {
+ 		samsung,pins = "gpa2-6";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+-- 
+2.56.1
+

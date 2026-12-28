@@ -1,0 +1,186 @@
+From 71b18fb33da2ddf40ce513c32667264cf438d153 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Mon, 28 Dec 2026 04:48:49 +0100
+Subject: [PATCH 30/31] Input: wacom_w9000: add support for the W9018
+
+The W9018 is the S Pen digitizer of the Galaxy Note 8. It does not need the
+query command: a plain read returns 14 bytes of coordinates and then the query
+data. The coordinates have two more bytes, with the tilt of the pen. The
+layout comes from Samsung's driver for the SM-N950F.
+
+Also set INPUT_PROP_DIRECT, because the digitizer is behind the display.
+
+Model: claude-opus-5-6
+---
+ .../input/touchscreen/wacom,w9007a-lt03.yaml  |  1 +
+ drivers/input/touchscreen/Kconfig             |  2 +-
+ drivers/input/touchscreen/wacom_w9000.c       | 65 ++++++++++++++++---
+ 3 files changed, 59 insertions(+), 9 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/input/touchscreen/wacom,w9007a-lt03.yaml b/Documentation/devicetree/bindings/input/touchscreen/wacom,w9007a-lt03.yaml
+index 6d1da6a..0d43cba 100644
+--- a/Documentation/devicetree/bindings/input/touchscreen/wacom,w9007a-lt03.yaml
++++ b/Documentation/devicetree/bindings/input/touchscreen/wacom,w9007a-lt03.yaml
+@@ -24,6 +24,7 @@ properties:
+       - wacom,w9002
+       - wacom,w9007a-lt03
+       - wacom,w9007a-v1
++      - wacom,w9018
+ 
+   reg:
+     maxItems: 1
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 9b9ae8a..56a2a46 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -615,7 +615,7 @@ config TOUCHSCREEN_WACOM_W9000
+ 	depends on I2C
+ 	help
+ 	  Say Y here if you have a Wacom W9000-series penabled I2C touchscreen.
+-	  This driver supports models W9002 and W9007A.
++	  This driver supports models W9002, W9007A, and W9018.
+ 
+ 	  If unsure, say N.
+ 
+diff --git a/drivers/input/touchscreen/wacom_w9000.c b/drivers/input/touchscreen/wacom_w9000.c
+index b5da3c8..8eb7e62 100644
+--- a/drivers/input/touchscreen/wacom_w9000.c
++++ b/drivers/input/touchscreen/wacom_w9000.c
+@@ -22,14 +22,20 @@
+ #define CMD_QUERY_RETRIES	8
+ 
+ /* Message length */
+-#define CMD_QUERY_NUM_MAX	9
+-#define MSG_COORD_NUM_MAX	12
++#define CMD_QUERY_NUM_MAX	29
++#define MSG_COORD_NUM_MAX	14
+ 
+ /* Commands */
+ #define CMD_QUERY		0x2a
+ 
+ struct wacom_w9000_variant {
+ 	const u8 cmd_query_num;
++	/*
++	 * Position of the query data in a plain read. The chip then needs no query
++	 * command, and cmd_query_num includes the bytes before the data.
++	 */
++	const u8 query_offset;
++	const bool has_tilt;
+ 	const u8 msg_coord_num;
+ 	const char *name;
+ };
+@@ -85,14 +91,21 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
+ {
+ 	struct i2c_client *client = wacom_data->client;
+ 	struct device *dev = &wacom_data->client->dev;
+-	u8 data[CMD_QUERY_NUM_MAX];
++	const struct wacom_w9000_variant *variant = wacom_data->variant;
++	u8 buf[CMD_QUERY_NUM_MAX];
++	u8 *data = buf + variant->query_offset;
+ 	int retry;
+ 	int error;
+ 
+ 	for (retry = 0; retry < CMD_QUERY_RETRIES; retry++) {
+-		error = wacom_w9000_read(client, CMD_QUERY,
+-					 wacom_data->variant->cmd_query_num,
+-					 data);
++		if (variant->query_offset) {
++			error = i2c_master_recv(client, buf, variant->cmd_query_num);
++			if (error >= 0)
++				error = error == variant->cmd_query_num ? 0 : -EIO;
++		} else {
++			error = wacom_w9000_read(client, CMD_QUERY,
++						 variant->cmd_query_num, buf);
++		}
+ 		if (!error && data[0] == 0x0f)
+ 			break;
+ 	}
+@@ -103,8 +116,7 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
+ 	if (data[0] != 0x0f)
+ 		return -EIO;
+ 
+-	dev_dbg(dev, "query: %*ph, %d\n",
+-		wacom_data->variant->cmd_query_num, data, retry);
++	dev_dbg(dev, "query: %*ph, %d\n", variant->cmd_query_num, buf, retry);
+ 
+ 	wacom_data->prop.max_x = get_unaligned_be16(&data[1]);
+ 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
+@@ -149,6 +161,19 @@ static int wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
+ 	return 0;
+ }
+ 
++static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data, s8 x, s8 y)
++{
++	const struct touchscreen_properties *prop = &wacom_data->prop;
++	int tilt_x = prop->invert_x ? -x : x;
++	int tilt_y = prop->invert_y ? -y : y;
++
++	if (prop->swap_x_y)
++		swap(tilt_x, tilt_y);
++
++	input_report_abs(wacom_data->input_dev, ABS_TILT_X, tilt_x);
++	input_report_abs(wacom_data->input_dev, ABS_TILT_Y, tilt_y);
++}
++
+ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
+ {
+ 	struct i2c_client *client = wacom_data->client;
+@@ -199,6 +224,9 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
+ 		if (wacom_data->variant->msg_coord_num > 7)
+ 			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, distance);
+ 
++		if (wacom_data->variant->has_tilt)
++			wacom_w9000_report_tilt(wacom_data, data[8], data[9]);
++
+ 		input_report_key(wacom_data->input_dev, BTN_STYLUS, side_button);
+ 		input_report_key(wacom_data->input_dev, BTN_TOUCH, touch);
+ 		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, !rubber);
+@@ -345,6 +373,17 @@ static int wacom_w9000_probe(struct i2c_client *client)
+ 	if (wacom_data->variant->msg_coord_num > 7)
+ 		input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
+ 
++	if (wacom_data->variant->has_tilt) {
++		input_set_abs_params(input_dev, ABS_TILT_X, -63, 63, 0, 0);
++		input_set_abs_params(input_dev, ABS_TILT_Y, -63, 63, 0, 0);
++		/* In degrees, and the unit of the resolution is 1/rad. */
++		input_abs_set_res(input_dev, ABS_TILT_X, 57);
++		input_abs_set_res(input_dev, ABS_TILT_Y, 57);
++	}
++
++	/* The digitizer is behind the display. */
++	__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
++
+ 	touchscreen_parse_properties(input_dev, false, &wacom_data->prop);
+ 
+ 	dev_info(dev, "%s size X%uY%u\n", wacom_data->variant->name,
+@@ -412,10 +451,19 @@ static const struct wacom_w9000_variant w9007a_v1 = {
+ 	.name = "Wacom W9007A V1 Digitizer",
+ };
+ 
++static const struct wacom_w9000_variant w9018 = {
++	.cmd_query_num	= 29,
++	.query_offset	= 14,
++	.msg_coord_num	= 14,
++	.has_tilt	= true,
++	.name = "Wacom W9018 Digitizer",
++};
++
+ static const struct of_device_id wacom_w9000_of_match[] = {
+ 	{ .compatible = "wacom,w9002", .data = &w9002 },
+ 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
+ 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
++	{ .compatible = "wacom,w9018", .data = &w9018, },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
+@@ -424,6 +472,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
+ 	{ .name = "w9002", .driver_data = (kernel_ulong_t)&w9002 },
+ 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
+ 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
++	{ .name = "w9018", .driver_data = (kernel_ulong_t)&w9018 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
+-- 
+2.56.1
+
