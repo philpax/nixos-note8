@@ -11,7 +11,7 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | Boot, SSH over USB and WiFi | Works |
 | microSD | Works at UHS SDR50, about 37 MB/s |
 | Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. |
-| S Pen | Works, with pressure, tilt, and the switch in the slot. The button is not tested. |
+| S Pen | Works, with pressure, tilt, the button, and the switch in the slot |
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Suspend | Disabled. Not tested with this kernel. |
