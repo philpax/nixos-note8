@@ -11,7 +11,7 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | Boot, SSH over USB and WiFi | Works |
 | microSD | Works at UHS SDR50, about 37 MB/s |
 | Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. |
-| CPU | Idle cores power down. |
+| CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
 | GTK 4 | Renders on the CPU, because Mesa draws no text on this GPU |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Suspend | Disabled. Not tested with this kernel. |
@@ -83,6 +83,6 @@ If the initramfs does not find the root filesystem, it opens a root shell on USB
 
 - [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, charging service, and research. The build also downloads the Samsung and Broadcom firmware from there.
 - [uniLoader](https://github.com/ivoszbg/uniLoader): bootloader shim.
-- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle driver, and the Nix code.
+- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle and voltage drivers, and the Nix code.
 
 The kernel patches are licensed under GPL-2.0.

@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Mon, 28 Dec 2026 02:04:28 +0100
+Subject: [PATCH] soc: samsung: exynos8895: set the voltages for the fused ASV
+ group
+
+Samsung fuses a speed group into each chip, and a higher group needs less
+voltage. The device tree has voltages for the worst group. Read the group at
+boot and use the stock voltages for it plus 25 mV. An SM-N950F of group 8
+runs its Mongoose cores at 650 mV instead of 925 mV at 741 MHz.
+
+The driver only lowers voltages, and only for ASV table version 8. The table
+comes from the ECT of an SM-N950F.
+
+The GPU keeps its voltage. In benchmark runs of 3 to 4 minutes, Panfrost reported 17
+job faults at the stock voltage of the group, and 0 to 7 at 812.5 mV.
+
+Model: claude-opus-5-6
+---
+ drivers/soc/samsung/Kconfig          |  16 +++
+ drivers/soc/samsung/Makefile         |   1 +
+ drivers/soc/samsung/exynos8895-asv.c | 183 +++++++++++++++++++++++++++
+ 3 files changed, 200 insertions(+)
+ create mode 100644 drivers/soc/samsung/exynos8895-asv.c
+
+diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
+index 2231bd8..bc94788 100644
+--- a/drivers/soc/samsung/Kconfig
++++ b/drivers/soc/samsung/Kconfig
+@@ -7,6 +7,14 @@ menuconfig SOC_SAMSUNG
+ 
+ if SOC_SAMSUNG
+ 
++config EXYNOS8895_ASV
++	bool "Exynos 8895 adaptive supply voltage"
++	depends on ARM64 && ARCH_EXYNOS && OF_DYNAMIC
++	default y
++	help
++	  Lower the CPU voltages to the values that Samsung specifies
++	  for the speed group fused into the chip, plus a margin.
++
+ config EXYNOS8895_CPU_POWER
+ 	bool "Exynos 8895 CPU core power-down"
+ 	depends on ARM64 && ARCH_EXYNOS && CPU_PM
+@@ -53,6 +61,14 @@ config EXYNOS_PMU
+ 	select MFD_CORE
+ 	select REGMAP_MMIO
+ 
++config EXYNOS8895_ASV
++	bool "Exynos 8895 adaptive supply voltage"
++	depends on ARM64 && ARCH_EXYNOS && OF_DYNAMIC
++	default y
++	help
++	  Lower the CPU voltages to the values that Samsung specifies
++	  for the speed group fused into the chip, plus a margin.
++
+ config EXYNOS8895_CPU_POWER
+ 	bool "Exynos 8895 CPU core power-down"
+ 	depends on ARM64 && ARCH_EXYNOS && CPU_PM
+diff --git a/drivers/soc/samsung/Makefile b/drivers/soc/samsung/Makefile
+index bbdbf7b..ab8b77c 100644
+--- a/drivers/soc/samsung/Makefile
++++ b/drivers/soc/samsung/Makefile
+@@ -9,6 +9,7 @@ obj-$(CONFIG_EXYNOS_USI)	+= exynos-usi.o
+ obj-$(CONFIG_EXYNOS_PMU)	+= exynos_pmu.o
+ exynos_pmu-y			+= exynos-pmu.o gs101-pmu.o
+ 
++obj-$(CONFIG_EXYNOS8895_ASV)	+= exynos8895-asv.o
+ obj-$(CONFIG_EXYNOS8895_CPU_POWER)	+= exynos8895-cpu-power.o
+ 
+ obj-$(CONFIG_EXYNOS_PMU_ARM_DRIVERS)	+= exynos3250-pmu.o exynos4-pmu.o \
+diff --git a/drivers/soc/samsung/exynos8895-asv.c b/drivers/soc/samsung/exynos8895-asv.c
+new file mode 100644
+index 0000000..c9d1c4e
+--- /dev/null
++++ b/drivers/soc/samsung/exynos8895-asv.c
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Exynos 8895 adaptive supply voltage (ASV)
++ *
++ * Samsung fuses a speed group for each voltage domain into the chip. A higher
++ * group needs less voltage at the same frequency. The device tree carries
++ * voltages that are safe for every group. This replaces them with the stock
++ * voltages for the fused group plus a margin, before the OPP tables are read.
++ *
++ * The voltages are ASV table version 8 of the Exynos Characteristic Table
++ * (ECT), which the bootloader leaves in memory. Chips with another table
++ * version keep the voltages from the device tree.
++ *
++ * The GPU keeps its voltage as well. Panfrost reports job faults on this GPU at
++ * any voltage, and more of them at the stock voltage of the fused group.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++
++#define OTP_BASE		0x10009000
++#define ASV_CPU			0x00
++#define ASV_TABLE		0x0c
++#define  ASV_TABLE_VERSION	GENMASK(6, 0)
++#define  ASV_TABLE_FUSED	BIT(7)
++
++/* CMU_PERIS gate of the OTP controller */
++#define OTP_CLK_GATE		0x10012034
++#define  OTP_CLK_ON		(BIT(21) | BIT(20))
++
++#define ASV_GROUPS		16
++#define ASV_STEP_UV		6250
++
++/*
++ * The bare stock voltages froze another SM-N950F in normal use, and 25 mV more
++ * did not.
++ */
++#define CPU_MARGIN_UV		25000
++
++struct asv_row {
++	unsigned int mhz;
++	u8 steps[ASV_GROUPS];
++};
++
++static const struct asv_row big_rows[] = {
++	{ 2314, { 179, 173, 171, 169, 165, 164, 161, 157, 154, 151, 148, 147, 146, 144, 143, 142 } },
++	{ 2158, { 168, 163, 161, 158, 155, 154, 151, 148, 145, 142, 140, 139, 138, 137, 135, 134 } },
++	{ 2002, { 158, 155, 152, 150, 148, 147, 144, 141, 139, 137, 133, 132, 130, 129, 128, 126 } },
++	{ 1937, { 155, 151, 149, 146, 144, 143, 141, 138, 136, 133, 130, 129, 127, 125, 124, 122 } },
++	{ 1807, { 148, 145, 143, 140, 138, 137, 135, 132, 130, 128, 125, 124, 122, 120, 119, 117 } },
++	{ 1703, { 143, 139, 137, 135, 133, 132, 130, 127, 125, 123, 122, 120, 118, 117, 115, 113 } },
++	{ 1469, { 132, 129, 128, 126, 125, 124, 121, 119, 118, 116, 115, 114, 112, 111, 110, 108 } },
++	{ 1261, { 124, 124, 123, 122, 120, 118, 116, 114, 113, 111, 110, 109, 108, 107, 106, 105 } },
++	{ 1170, { 121, 121, 120, 119, 117, 115, 113, 111, 110, 109, 108, 107, 106, 105, 104, 103 } },
++	{ 1066, { 118, 118, 117, 116, 114, 112, 110, 108, 107, 106, 105, 105, 104, 103, 102, 101 } },
++	{ 962, { 116, 115, 114, 113, 112, 110, 108, 106, 105, 104, 103, 103, 102, 101, 100, 99 } },
++	{ 858, { 113, 112, 112, 111, 109, 107, 105, 104, 103, 102, 101, 101, 100, 99, 98, 97 } },
++	{ 741, { 109, 108, 108, 107, 105, 104, 102, 101, 100, 100, 99, 98, 98, 97, 97, 96 } },
++};
++
++static const struct asv_row little_rows[] = {
++	{ 1690, { 187, 186, 183, 181, 178, 176, 173, 170, 168, 165, 163, 160, 158, 155, 153, 150 } },
++	{ 1456, { 164, 163, 161, 159, 156, 154, 152, 150, 148, 145, 143, 141, 139, 137, 135, 132 } },
++	{ 1248, { 145, 144, 142, 140, 139, 137, 135, 133, 132, 130, 128, 126, 124, 122, 121, 119 } },
++	{ 1053, { 135, 134, 133, 131, 129, 128, 126, 124, 122, 121, 119, 117, 116, 114, 112, 111 } },
++	{ 832, { 123, 123, 121, 120, 118, 117, 115, 114, 113, 112, 111, 110, 108, 107, 106, 104 } },
++	{ 598, { 111, 110, 109, 108, 107, 106, 104, 103, 102, 101, 101, 100, 99, 97, 96, 95 } },
++	{ 455, { 107, 107, 106, 104, 103, 102, 100, 99, 98, 97, 96, 95, 94, 93, 92, 92 } },
++};
++
++static int __init asv_group(u32 word, unsigned int shift)
++{
++	int group = (word >> shift) & 0xf;
++	int modified = sign_extend32(word >> (shift + 4), 3);
++
++	return clamp(group + modified, 0, ASV_GROUPS - 1);
++}
++
++static int __init asv_set_opp(struct device_node *opp, u32 uv)
++{
++	struct property *prop = kzalloc_obj(*prop);
++	__be32 *value = kmalloc_obj(*value);
++
++	if (!prop || !value)
++		goto err;
++
++	prop->name = kstrdup("opp-microvolt", GFP_KERNEL);
++	if (!prop->name)
++		goto err;
++
++	*value = cpu_to_be32(uv);
++	prop->value = value;
++	prop->length = sizeof(*value);
++
++	return of_update_property(opp, prop);
++
++err:
++	kfree(value);
++	kfree(prop);
++	return -ENOMEM;
++}
++
++static void __init asv_update_table(const char *path, const char *name,
++				    const struct asv_row *rows, int num_rows,
++				    int group)
++{
++	struct device_node *table __free(device_node) = of_find_node_by_path(path);
++	int i, updated = 0;
++
++	if (!table)
++		return;
++
++	for_each_available_child_of_node_scoped(table, opp) {
++		u32 old_uv, uv;
++		u64 hz;
++
++		if (of_property_read_u64(opp, "opp-hz", &hz) ||
++		    of_property_read_u32(opp, "opp-microvolt", &old_uv))
++			continue;
++
++		for (i = 0; i < num_rows; i++)
++			if (rows[i].mhz * 1000000ULL == hz)
++				break;
++		if (i == num_rows)
++			continue;
++
++		uv = rows[i].steps[group] * ASV_STEP_UV + CPU_MARGIN_UV;
++		/* The device tree holds the limit for every chip. */
++		if (uv < old_uv && !asv_set_opp(opp, uv))
++			updated++;
++	}
++
++	pr_info("exynos8895-asv: %s group %d, %d voltages set\n", name, group,
++		updated);
++}
++
++static int __init exynos8895_asv_init(void)
++{
++	void __iomem *otp, *gate;
++	u32 cpu, table, old_gate;
++
++	if (!of_machine_is_compatible("samsung,exynos8895"))
++		return 0;
++
++	otp = ioremap(OTP_BASE, SZ_4K);
++	gate = ioremap(OTP_CLK_GATE, 4);
++	if (!otp || !gate) {
++		if (otp)
++			iounmap(otp);
++		if (gate)
++			iounmap(gate);
++		return -ENOMEM;
++	}
++
++	old_gate = readl(gate);
++	writel(OTP_CLK_ON, gate);
++	readl(gate);
++	cpu = readl(otp + ASV_CPU);
++	table = readl(otp + ASV_TABLE);
++	writel(old_gate, gate);
++	iounmap(gate);
++	iounmap(otp);
++
++	if (!(table & ASV_TABLE_FUSED) ||
++	    FIELD_GET(ASV_TABLE_VERSION, table) != 8) {
++		pr_info("exynos8895-asv: unknown fuses (%#x), voltages not changed\n",
++			table);
++		return 0;
++	}
++
++	asv_update_table("/opp-table-1", "Mongoose", big_rows,
++			 ARRAY_SIZE(big_rows), asv_group(cpu, 0));
++	asv_update_table("/opp-table-0", "Cortex-A53", little_rows,
++			 ARRAY_SIZE(little_rows), asv_group(cpu, 16));
++
++	return 0;
++}
++/* Before cpufreq-dt reads the OPP tables. */
++arch_initcall(exynos8895_asv_init);
