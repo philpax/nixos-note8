@@ -135,6 +135,9 @@ in
 
   # Above the default of NixOS, which is a mkDefault, and below a definition in the configuration.
   hardware.graphics.package = lib.mkOverride 900 (pkgs.callPackage ../mesa { });
+  # Mesa compresses window buffers in blocks that are 32 pixels wide. The Mali-G71 draws tiles of 16,
+  # so its jobs fail and leave holes in the windows. This turns the compression off.
+  environment.sessionVariables.PAN_MESA_DEBUG = mkDefault "noafbc";
 
   # Each frequency change locks a CPU PLL again. schedutil's default rate limit follows from the
   # latency that the driver reports and gives about 300 changes per second.
