@@ -15,7 +15,7 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | Internal storage | Works, about 330 MB/s. The root filesystem can be on it. |
 | Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. The kernel logs GPU job faults while windows change size. The cause is not known. |
 | S Pen | Works, with pressure, tilt, the button, and the switch in the slot |
-| CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. The small cores run at 1053 MHz or more and the large cores at 1703 MHz or more, because work after a short pause takes longer than a frame at the lowest speeds. This adds about 15 mA to the current of the awake phone below. |
+| CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. The small cores run at 1053 MHz or more and the large cores at 1703 MHz or more, because work after a short pause takes longer than a frame at the lowest speeds. This adds about 18 mA to the current of the awake phone below. |
 | Memory | Runs at 1794 MHz, and at 676 MHz while the panel is off. A higher `min_freq` in `/sys/class/devfreq/memory-frequency` keeps it faster. Memory tests at 676 MHz and with changing speeds passed, but they took only 6 minutes. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. The screen stays off after the clock wakes the phone. With the screen off, the phone uses about 180 mA awake and 97 mA suspended. The WiFi firmware can crash after a wakeup, and the driver then starts it again. |

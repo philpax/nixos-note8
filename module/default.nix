@@ -154,7 +154,7 @@ in
   #
   # After a short pause, schedutil runs a task at the lowest frequency at first. Work for one frame then took
   # 17 ms instead of the 6 ms at full speed, and a frame lasts 16.7 ms. The higher minimum brings that to 8 ms.
-  # It costs about 15 mA with the screen off, because idle cores have no power. Thermal limits still apply.
+  # It costs about 18 mA with the screen off, because idle cores have no power. Thermal limits still apply.
   systemd.services.greatlte-cpufreq = {
     description = "Limit the rate and the range of CPU frequency changes";
     wantedBy = [ "multi-user.target" ];
