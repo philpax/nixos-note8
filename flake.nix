@@ -29,7 +29,14 @@
       aarch64Static = nixpkgs.legacyPackages.aarch64-linux.pkgsStatic;
 
       # Not callPackage: NixOS overrides the arguments of linuxManualConfig.
-      kernel = import ./kernel { inherit (cross) linuxManualConfig linux_7_4; };
+      kernel = import ./kernel {
+        inherit (cross) linux_7_4;
+        # The kernel builds its own core library, so a compiler without one for aarch64 is enough. The
+        # cross compiler that includes it is not in the cache.
+        linuxManualConfig = cross.linuxManualConfig.override {
+          inherit (pkgs) rustc-unwrapped rust-bindgen-unwrapped rustPlatform;
+        };
+      };
       firmware = pkgs.callPackage ./module/firmware.nix { inherit postmarketos-note8; };
       mkBootImage = pkgs.callPackage ./boot-image {
         initramfs = pkgs.callPackage ./initramfs { inherit (aarch64Static) busybox runCommandCC; };
