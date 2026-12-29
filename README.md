@@ -1,6 +1,6 @@
 # NixOS on the Galaxy Note 8
 
-NixOS hardware support for the Samsung Galaxy Note 8 (SM-N950F, `greatlte`), with Linux 7.4. The system runs from a microSD card. Android stays on the internal storage, but its boot image is replaced.
+NixOS hardware support for the Samsung Galaxy Note 8 (SM-N950F, `greatlte`), with Linux 7.4. The system starts from a microSD card and can move to the internal storage. Its boot image replaces the one of Android.
 
 The hardware support comes from [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL) by athulkrishnan97. This repository ports its kernel patches from Linux 7.0 to 7.4 and packages the result as a NixOS module.
 
@@ -10,12 +10,15 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | --- | --- |
 | Boot, SSH over USB and WiFi | Works |
 | microSD | Works at UHS SDR50, about 37 MB/s |
+| Internal storage | Works, about 330 MB/s. The root filesystem can be on it. |
 | Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. |
 | S Pen | Works, with pressure, tilt, the button, and the switch in the slot |
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
+| Memory | Runs at 1794 MHz, and at 676 MHz while the panel is off. A higher `min_freq` in `/sys/class/devfreq/memory-frequency` keeps it faster. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
-| Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. |
+| Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. The screen stays off after the clock wakes the phone. In the first minute after a start, the phone can take 25 s to suspend, and an alarm in that time does not wake it. The WiFi firmware can crash after a wakeup, and the driver then starts it again. |
 | Audio | The loudspeaker works at 48 kHz, without the speaker protection of the stock firmware. The earpiece and the headphones are routed but not tested. The microphones are not routed. |
+| Waydroid | Works, with the GPU. The module replaces Android's OpenGL driver with a patched one, for 64-bit apps only. |
 | Bluetooth | The driver is present. Not tested. |
 | Modem | The patches are not ported |
 
@@ -65,6 +68,12 @@ The build needs an x86_64 NixOS machine with `boot.binfmt.emulatedSystems = [ "a
 5. Connect with `ssh user@172.16.42.1`.
 
 To return to Android, flash the `BOOT` image from the stock firmware.
+
+## Internal storage
+
+The initramfs finds the root filesystem by its label, `NIXOS_NOTE8`. The root filesystem can therefore move from the card to `USERDATA`, the largest partition of the internal storage. This erases the data of Android.
+
+Format `USERDATA` as ext4 with another label, copy the root filesystem to it, and check the copy. Then swap the two labels with `e2label` and restart the phone. The boot image does not change. The card keeps the old system, and swapping the labels again starts it.
 
 ## Updates
 
