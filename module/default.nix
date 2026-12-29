@@ -151,14 +151,24 @@ in
 
   # Each frequency change locks a CPU PLL again. schedutil's default rate limit follows from the
   # latency that the driver reports and gives about 300 changes per second.
+  #
+  # After a short pause, schedutil runs a task at the lowest frequency at first. Work for one frame then took
+  # 17 ms instead of the 6 ms at full speed, and a frame lasts 16.7 ms. The higher minimum brings that to 8 ms.
+  # It costs about 15 mA with the screen off, because idle cores have no power. Thermal limits still apply.
   systemd.services.greatlte-cpufreq = {
-    description = "Limit the rate of CPU frequency changes";
+    description = "Limit the rate and the range of CPU frequency changes";
     wantedBy = [ "multi-user.target" ];
     serviceConfig.Type = "oneshot";
     script = ''
       for limit in /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us \
         /sys/devices/system/cpu/cpufreq/policy*/schedutil/rate_limit_us; do
         if [ -e "$limit" ]; then echo 20000 > "$limit"; fi
+      done
+      for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+        case $(cat "$policy/cpuinfo_max_freq") in
+          1690000) echo 1053000 > "$policy/scaling_min_freq" ;; # Cortex-A53
+          2314000) echo 1703000 > "$policy/scaling_min_freq" ;; # Mongoose M2
+        esac
       done
     '';
   };
