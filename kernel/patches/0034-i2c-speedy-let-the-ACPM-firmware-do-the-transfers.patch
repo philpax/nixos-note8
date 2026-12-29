@@ -1,0 +1,192 @@
+From 4ad6dcf8ff79d6715145c81013c8fa2012a8fed3 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 00:22:36 +0100
+Subject: [PATCH] i2c: speedy: let the ACPM firmware do the transfers
+
+The APM co-processor uses the SPEEDY bus too, to change voltages. Nothing
+arbitrates between it and this driver: starting the DVFS plugin of the
+firmware made a transfer of the PMIC driver fail.
+
+Samsung's kernel never uses the controller. It asks the firmware for each
+access to the PMIC, on ACPM channel 2. Do the same when the device tree links
+the bus to the firmware, and add the nodes for the firmware and its mailbox.
+
+A read takes 62 us, and returned the same values as the controller for all
+registers that do not change by themselves.
+
+Model: claude-opus-5-6
+---
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi | 28 +++++++++++++++++
+ drivers/i2c/busses/Kconfig                 |  1 +
+ drivers/i2c/busses/i2c-speedy.c            | 36 ++++++++++++++++++++--
+ 3 files changed, 62 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index ab5d046..f55737d 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -337,6 +337,14 @@ opp-741000000 {
+ 		};
+ 	};
+ 
++	firmware {
++		acpm_ipc: power-management {
++			compatible = "samsung,exynos8895-acpm-ipc";
++			mboxes = <&ap2apm_mailbox>;
++			shmem = <&apm_sram>;
++		};
++	};
++
+ 	oscclk: osc-clock {
+ 		compatible = "fixed-clock";
+ 		#clock-cells = <0>;
+@@ -2110,6 +2118,7 @@ speedy: speedy@15b50000 {
+ 			pinctrl-0 = <&speedy_bus>;
+ 			clocks = <&cmu_busco CLK_GOUT_BUSC_SPEEDY_PCLK>;
+ 			clock-names = "gate_speedy";
++			samsung,acpm-ipc = <&acpm_ipc>;
+ 
+ 			s2mps17_pmic: s2mps17-pmic@01 {
+ 				compatible = "samsung,s2mps17-pmic";
+@@ -2191,6 +2200,25 @@ pd_mfc: power-domain@16484160 {
+ 			label = "MFC";
+ 		};
+ 
++		ap2apm_mailbox: mailbox@16440000 {
++			compatible = "samsung,exynos850-mbox";
++			reg = <0x16440000 0x1000>;
++			interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
++			/* CMU_APM has no driver, and the clock always runs. */
++			clocks = <&oscclk>;
++			clock-names = "pclk";
++			#mbox-cells = <0>;
++		};
++
++		apm_sram: sram@16500000 {
++			compatible = "mmio-sram";
++			reg = <0x16500000 0xb400>;
++			ranges = <0x0 0x16500000 0xb400>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			no-memory-wc;
++		};
++
+ 		pmu_system_controller: system-controller@16480000 {
+ 			compatible = "samsung,exynos8895-pmu",
+ 				     "samsung,exynos7-pmu", "syscon";
+diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
+index 51734af..018fd90 100644
+--- a/drivers/i2c/busses/Kconfig
++++ b/drivers/i2c/busses/Kconfig
+@@ -687,6 +687,7 @@ config I2C_SPEEDY
+ 	tristate "Exynos SPEEDY bus driver"
+ 	depends on OF
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
++	depends on EXYNOS_ACPM_PROTOCOL || !EXYNOS_ACPM_PROTOCOL
+ 	help
+ 	  SPEEDY (Serial Protocol in an EffEctive Digital waY) is a Samsung
+ 	  proprietary serial bus, e.g. used in Exynos8895 to control the
+diff --git a/drivers/i2c/busses/i2c-speedy.c b/drivers/i2c/busses/i2c-speedy.c
+index 1dedba7..09012b8 100644
+--- a/drivers/i2c/busses/i2c-speedy.c
++++ b/drivers/i2c/busses/i2c-speedy.c
+@@ -34,6 +34,11 @@
+  * in flight beyond that, so a misbehaving slave costs time, never a
+  * hang.
+  *
++ * The APM co-processor uses the same bus, and nothing arbitrates between
++ * its accesses and the ones of this driver. With a "samsung,acpm-ipc"
++ * property the driver leaves the controller alone and asks the firmware of
++ * the APM for each transfer.
++ *
+  * Copyright (C) 2015 Samsung Electronics Ltd.
+  *	Youngmin Nam <youngmin.nam@samsung.com>
+  * Copyright (C) 2024 Markuss Broks <markuss.broks@gmail.com>
+@@ -45,6 +50,7 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
++#include <linux/firmware/samsung/exynos-acpm-protocol.h>
+ #include <linux/i2c.h>
+ #include <linux/io.h>
+ #include <linux/jiffies.h>
+@@ -111,11 +117,15 @@
+ /* Bound every wait: 50 ms matches the reference driver's timeout. */
+ #define SPEEDY_XFER_TIMEOUT_US	(50 * USEC_PER_MSEC)
+ 
++/* ACPM channel for register accesses on this bus. */
++#define SPEEDY_ACPM_CHANNEL	2
++
+ struct exynos_speedy {
+ 	struct i2c_adapter	adap;
+ 	void __iomem		*regs;
+ 	struct clk		*clk;
+ 	struct device		*dev;
++	struct acpm_handle	*acpm;
+ };
+ 
+ static void speedy_int_clear(struct exynos_speedy *speedy)
+@@ -242,6 +252,11 @@ static int speedy_do_read(struct exynos_speedy *speedy, u16 full, u8 *buf)
+ 	u32 cmd;
+ 	int ret;
+ 
++	if (speedy->acpm)
++		return speedy->acpm->ops->pmic.read_reg(speedy->acpm,
++				SPEEDY_ACPM_CHANNEL, full >> 8, full & 0xff, 0,
++				buf);
++
+ 	speedy_setup_xfer(speedy, true);
+ 
+ 	cmd = SPEEDY_ACCESS_RANDOM | SPEEDY_DIRECTION_READ |
+@@ -263,6 +278,11 @@ static int speedy_do_write(struct exynos_speedy *speedy, u16 full, u8 val)
+ 	u32 cmd;
+ 	int ret;
+ 
++	if (speedy->acpm)
++		return speedy->acpm->ops->pmic.write_reg(speedy->acpm,
++				SPEEDY_ACPM_CHANNEL, full >> 8, full & 0xff, 0,
++				val);
++
+ 	speedy_setup_xfer(speedy, false);
+ 
+ 	cmd = SPEEDY_ACCESS_RANDOM | SPEEDY_DIRECTION_WRITE |
+@@ -376,6 +396,13 @@ static int exynos_speedy_probe(struct platform_device *pdev)
+ 
+ 	speedy->dev = &pdev->dev;
+ 
++	if (of_property_present(pdev->dev.of_node, "samsung,acpm-ipc")) {
++		speedy->acpm = devm_acpm_get_by_phandle(&pdev->dev);
++		if (IS_ERR(speedy->acpm))
++			return dev_err_probe(&pdev->dev, PTR_ERR(speedy->acpm),
++					     "cannot get the ACPM firmware\n");
++	}
++
+ 	speedy->clk = devm_clk_get(&pdev->dev, "gate_speedy");
+ 	if (IS_ERR(speedy->clk))
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(speedy->clk),
+@@ -395,8 +422,10 @@ static int exynos_speedy_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	/* Start from a clean slate, like the reference driver. */
+-	speedy_int_clear(speedy);
+-	speedy_swreset(speedy);
++	if (!speedy->acpm) {
++		speedy_int_clear(speedy);
++		speedy_swreset(speedy);
++	}
+ 
+ 	snprintf(speedy->adap.name, sizeof(speedy->adap.name), "exynos-speedy");
+ 	speedy->adap.owner = THIS_MODULE;
+@@ -414,7 +443,8 @@ static int exynos_speedy_probe(struct platform_device *pdev)
+ 		goto err_clk;
+ 	}
+ 
+-	dev_info(&pdev->dev, "SPEEDY adapter registered\n");
++	dev_info(&pdev->dev, "SPEEDY adapter registered%s\n",
++		 speedy->acpm ? ", transfers through ACPM" : "");
+ 
+ 	return 0;
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,401 @@
+From fa55f8e910ace0e8f71296f9aca640ffb0ff651f Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 01:37:02 +0100
+Subject: [PATCH] PM / devfreq: add a driver for the memory of the Exynos 8895
+
+The bootloader leaves the memory at 1794 MHz. With the screen off and the
+CPUs idle, the phone used 245 mA at that speed and 194 mA at 676 MHz. Lower
+speeds save nothing more, since the voltage stays the same, and 208 MHz
+corrupted the memory.
+
+The firmware of the APM co-processor changes the speed and the voltage, with a
+DVFS plugin from Samsung's kernel. There is no counter for the load of the
+memory, so the driver follows the panel: the lowest speed while it is off, and
+the highest while it is on. A higher min_freq in sysfs keeps the memory fast.
+
+stressapptest found no errors in 3 minutes at 676 MHz, and none in 3 minutes
+with 544 changes between 676 and 1794 MHz.
+
+Model: claude-opus-5-6
+---
+ .../boot/dts/exynos/exynos8895-greatlte.dts   |  44 ++-
+ drivers/devfreq/Kconfig                       |  14 +
+ drivers/devfreq/Makefile                      |   1 +
+ drivers/devfreq/exynos8895-mif.c              | 266 ++++++++++++++++++
+ 4 files changed, 324 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/devfreq/exynos8895-mif.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+index 80d686c..6d8235d 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+@@ -429,6 +429,48 @@ &usi9 {
+ 	status = "okay";
+ };
+ 
++/ {
++	memory-frequency {
++		compatible = "samsung,exynos8895-mif";
++		samsung,acpm-ipc = <&acpm_ipc>;
++		operating-points-v2 = <&mif_opp_table>;
++		panel = <&panel>;
++	};
++
++	/*
++	 * The firmware sets the voltage. It also accepts lower speeds, but
++	 * the voltage stays the same below 676 MHz, 421 MHz saves nothing,
++	 * and 208 MHz corrupts the memory.
++	 */
++	mif_opp_table: opp-table-mif {
++		compatible = "operating-points-v2";
++
++		opp-676000000 {
++			opp-hz = /bits/ 64 <676000000>;
++		};
++
++		opp-845000000 {
++			opp-hz = /bits/ 64 <845000000>;
++		};
++
++		opp-1014000000 {
++			opp-hz = /bits/ 64 <1014000000>;
++		};
++
++		opp-1352000000 {
++			opp-hz = /bits/ 64 <1352000000>;
++		};
++
++		opp-1540000000 {
++			opp-hz = /bits/ 64 <1540000000>;
++		};
++
++		opp-1794000000 {
++			opp-hz = /bits/ 64 <1794000000>;
++		};
++	};
++};
++
+ /* DECON_f display controller (Stage 3 bring-up; simple-framebuffer stays
+  * as fallback) */
+ &decon_f {
+@@ -442,7 +484,7 @@ &decon_f {
+ &dsim0 {
+ 	status = "okay";
+ 
+-	panel@0 {
++	panel: panel@0 {
+ 		compatible = "samsung,s6e3ha6";
+ 		reg = <0>;
+ 
+diff --git a/drivers/devfreq/Kconfig b/drivers/devfreq/Kconfig
+index c999c4a..65bb156 100644
+--- a/drivers/devfreq/Kconfig
++++ b/drivers/devfreq/Kconfig
+@@ -90,6 +90,20 @@ config ARM_EXYNOS_BUS_DEVFREQ
+ 	  and adjusts the operating frequencies and voltages with OPP support.
+ 	  This does not yet operate with optimal voltages.
+ 
++config ARM_EXYNOS8895_MIF_DEVFREQ
++	tristate "Exynos 8895 memory DEVFREQ Driver"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	depends on EXYNOS_ACPM_PROTOCOL
++	depends on DRM
++	select DEVFREQ_GOV_POWERSAVE
++	select DRM_PANEL
++	select FW_LOADER
++	select PM_OPP
++	help
++	  This adds a DEVFREQ driver for the memory interface of the Samsung
++	  Exynos 8895. It lowers the speed of the memory while the panel is
++	  off. It needs a plugin for the ACPM firmware from Samsung's kernel.
++
+ config ARM_HISI_UNCORE_DEVFREQ
+ 	tristate "HiSilicon uncore DEVFREQ Driver"
+ 	depends on ACPI && ACPI_PPTT && PCC
+diff --git a/drivers/devfreq/Makefile b/drivers/devfreq/Makefile
+index 404179d..c276fb5 100644
+--- a/drivers/devfreq/Makefile
++++ b/drivers/devfreq/Makefile
+@@ -9,6 +9,7 @@ obj-$(CONFIG_DEVFREQ_GOV_PASSIVE)	+= governor_passive.o
+ 
+ # DEVFREQ Drivers
+ obj-$(CONFIG_ARM_EXYNOS_BUS_DEVFREQ)	+= exynos-bus.o
++obj-$(CONFIG_ARM_EXYNOS8895_MIF_DEVFREQ)	+= exynos8895-mif.o
+ obj-$(CONFIG_ARM_HISI_UNCORE_DEVFREQ)	+= hisi_uncore_freq.o
+ obj-$(CONFIG_ARM_IMX_BUS_DEVFREQ)	+= imx-bus.o
+ obj-$(CONFIG_ARM_IMX8M_DDRC_DEVFREQ)	+= imx8m-ddrc.o
+diff --git a/drivers/devfreq/exynos8895-mif.c b/drivers/devfreq/exynos8895-mif.c
+new file mode 100644
+index 0000000..b81319c
+--- /dev/null
++++ b/drivers/devfreq/exynos8895-mif.c
+@@ -0,0 +1,266 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Memory frequency scaling for the Samsung Exynos 8895
++ *
++ * The firmware of the APM co-processor changes the frequency and the voltage
++ * of the memory interface. The bootloader leaves it at the highest speed, and
++ * starts a DVFS plugin that ignores requests. This driver loads the plugin
++ * that works, which comes from Samsung's kernel.
++ *
++ * There is no counter for the load of the memory. The memory runs at the
++ * lowest speed while the panel is off, and at the highest while it is on.
++ */
++
++#include <linux/devfreq.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/firmware.h>
++#include <linux/firmware/samsung/exynos-acpm-protocol.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/pm_opp.h>
++#include <linux/pm_qos.h>
++#include <linux/units.h>
++
++#include <drm/drm_panel.h>
++
++#define MIF_FIRMWARE		"exynos8895_acpm_dvfs.fw"
++
++#define ACPM_CHANNEL_DVFS	0
++#define ACPM_CHANNEL_FRAMEWORK	4
++#define ACPM_DVFS_MIF		0
++
++/* Both plugins use the same memory. */
++#define ACPM_PLUGIN_BOOT	2
++#define ACPM_PLUGIN_DVFS	3
++
++struct exynos8895_mif {
++	struct device *dev;
++	struct acpm_handle *acpm;
++	struct devfreq *devfreq;
++	struct devfreq_dev_profile profile;
++	struct drm_panel_follower follower;
++	struct dev_pm_qos_request panel_request;
++	unsigned long max_rate;
++	/* The firmware cannot report the rate. */
++	unsigned long rate;
++};
++
++static int mif_set_rate(struct exynos8895_mif *mif, unsigned long rate)
++{
++	int ret;
++
++	ret = mif->acpm->ops->dvfs.set_rate(mif->acpm, ACPM_CHANNEL_DVFS,
++					    ACPM_DVFS_MIF, rate);
++	if (ret) {
++		dev_err(mif->dev, "cannot change to %lu MHz: %d\n",
++			rate / HZ_PER_MHZ, ret);
++		return ret;
++	}
++
++	mif->rate = rate;
++
++	return 0;
++}
++
++/* Go through all operating points on the way, one at a time. */
++static int mif_target(struct device *dev, unsigned long *freq, u32 flags)
++{
++	struct exynos8895_mif *mif = dev_get_drvdata(dev);
++	struct dev_pm_opp *opp;
++	unsigned long next;
++	int ret;
++
++	opp = devfreq_recommended_opp(dev, freq, flags);
++	if (IS_ERR(opp))
++		return PTR_ERR(opp);
++	dev_pm_opp_put(opp);
++
++	while (mif->rate != *freq) {
++		if (mif->rate < *freq) {
++			next = mif->rate + 1;
++			opp = dev_pm_opp_find_freq_ceil(dev, &next);
++		} else {
++			next = mif->rate - 1;
++			opp = dev_pm_opp_find_freq_floor(dev, &next);
++		}
++		if (IS_ERR(opp))
++			return PTR_ERR(opp);
++		dev_pm_opp_put(opp);
++
++		ret = mif_set_rate(mif, next);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int mif_get_cur_freq(struct device *dev, unsigned long *freq)
++{
++	struct exynos8895_mif *mif = dev_get_drvdata(dev);
++
++	*freq = mif->rate;
++
++	return 0;
++}
++
++static int mif_request_max(struct exynos8895_mif *mif, bool max)
++{
++	int ret;
++
++	ret = dev_pm_qos_update_request(&mif->panel_request,
++					max ? mif->max_rate / HZ_PER_KHZ : 0);
++
++	return ret < 0 ? ret : 0;
++}
++
++static int mif_panel_prepared(struct drm_panel_follower *follower)
++{
++	return mif_request_max(container_of(follower, struct exynos8895_mif,
++					    follower), true);
++}
++
++static int mif_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	return mif_request_max(container_of(follower, struct exynos8895_mif,
++					    follower), false);
++}
++
++static const struct drm_panel_follower_funcs mif_follower_funcs = {
++	.panel_prepared = mif_panel_prepared,
++	.panel_unpreparing = mif_panel_unpreparing,
++};
++
++static int mif_load_plugin(struct exynos8895_mif *mif)
++{
++	const struct firmware *fw;
++	int ret;
++
++	ret = request_firmware(&fw, MIF_FIRMWARE, mif->dev);
++	if (ret)
++		return ret;
++
++	ret = mif->acpm->ops->plugin.replace(mif->acpm, ACPM_CHANNEL_FRAMEWORK,
++					     ACPM_PLUGIN_BOOT, ACPM_PLUGIN_DVFS,
++					     fw->data, fw->size);
++	release_firmware(fw);
++
++	return ret;
++}
++
++static void mif_restore(void *data)
++{
++	struct exynos8895_mif *mif = data;
++	unsigned long freq = mif->max_rate;
++
++	mif_target(mif->dev, &freq, 0);
++}
++
++static void mif_remove_request(void *data)
++{
++	dev_pm_qos_remove_request(data);
++}
++
++static int mif_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct exynos8895_mif *mif;
++	struct dev_pm_opp *opp;
++	int ret;
++
++	mif = devm_kzalloc(dev, sizeof(*mif), GFP_KERNEL);
++	if (!mif)
++		return -ENOMEM;
++
++	mif->dev = dev;
++	platform_set_drvdata(pdev, mif);
++
++	mif->acpm = devm_acpm_get_by_phandle(dev);
++	if (IS_ERR(mif->acpm))
++		return dev_err_probe(dev, PTR_ERR(mif->acpm),
++				     "cannot get the ACPM firmware\n");
++
++	ret = devm_pm_opp_of_add_table(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot get the frequencies\n");
++
++	mif->max_rate = ULONG_MAX;
++	opp = dev_pm_opp_find_freq_floor(dev, &mif->max_rate);
++	if (IS_ERR(opp))
++		return PTR_ERR(opp);
++	dev_pm_opp_put(opp);
++
++	ret = mif_load_plugin(mif);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot load the DVFS plugin\n");
++
++	ret = mif_set_rate(mif, mif->max_rate);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, mif_restore, mif);
++	if (ret)
++		return ret;
++
++	/* Before devfreq, which would otherwise start at the lowest speed. */
++	ret = dev_pm_qos_add_request(dev, &mif->panel_request,
++				     DEV_PM_QOS_MIN_FREQUENCY,
++				     mif->max_rate / HZ_PER_KHZ);
++	if (ret < 0)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, mif_remove_request,
++				       &mif->panel_request);
++	if (ret)
++		return ret;
++
++	mif->profile.initial_freq = mif->max_rate;
++	mif->profile.target = mif_target;
++	mif->profile.get_cur_freq = mif_get_cur_freq;
++
++	mif->devfreq = devm_devfreq_add_device(dev, &mif->profile,
++					       DEVFREQ_GOV_POWERSAVE, NULL);
++	if (IS_ERR(mif->devfreq))
++		return dev_err_probe(dev, PTR_ERR(mif->devfreq),
++				     "cannot add the devfreq device\n");
++
++	/*
++	 * This calls panel_prepared() if the panel is on. If it is off, the
++	 * memory stays fast until the panel has been on and off.
++	 */
++	mif->follower.funcs = &mif_follower_funcs;
++	ret = devm_drm_panel_add_follower(dev, &mif->follower);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot follow the panel\n");
++
++	return 0;
++}
++
++static void mif_shutdown(struct platform_device *pdev)
++{
++	struct exynos8895_mif *mif = platform_get_drvdata(pdev);
++
++	/* The bootloader expects the speed that it has set. */
++	mif_request_max(mif, true);
++}
++
++static const struct of_device_id mif_match[] = {
++	{ .compatible = "samsung,exynos8895-mif" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mif_match);
++
++static struct platform_driver mif_driver = {
++	.probe = mif_probe,
++	.shutdown = mif_shutdown,
++	.driver = {
++		.name = "exynos8895-mif",
++		.of_match_table = mif_match,
++	},
++};
++module_platform_driver(mif_driver);
++
++MODULE_DESCRIPTION("Samsung Exynos 8895 memory frequency scaling");
++MODULE_FIRMWARE(MIF_FIRMWARE);
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

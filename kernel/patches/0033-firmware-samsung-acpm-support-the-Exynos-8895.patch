@@ -1,0 +1,283 @@
+From 1541fe30b382f9df43a88ccacc90e1de96c344bc Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 00:22:35 +0100
+Subject: [PATCH] firmware: samsung: acpm: support the Exynos 8895
+
+The firmware of the Exynos 8895 speaks the same protocol as the one of the
+GS101. The configuration in the SRAM is at another offset, and the number of
+channels follows the offset of the channels directly. There is no driver for
+the clocks, since the CPUs still have their own.
+
+The bootloader starts a plugin for DVFS that ignores all requests. Add an
+operation that replaces a plugin, so that a driver can load the one that works.
+The layout and the messages come from Samsung's driver for the SM-N950F.
+
+Model: claude-opus-5-6
+---
+ drivers/firmware/samsung/exynos-acpm.c        | 139 +++++++++++++++++-
+ .../firmware/samsung/exynos-acpm-protocol.h   |   6 +
+ 2 files changed, 139 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index a575caf..1e03333 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -28,6 +28,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/types.h>
++#include <linux/unaligned.h>
+ 
+ #include "exynos-acpm.h"
+ #include "exynos-acpm-dvfs.h"
+@@ -40,21 +41,50 @@
+ #define ACPM_TX_TIMEOUT_US		500000
+ 
+ #define ACPM_GS101_INITDATA_BASE	0xa000
++#define ACPM_EXYNOS8895_INITDATA_BASE	0x2850
++
++#define ACPM_PLUGIN_ID			GENMASK(28, 26)
++#define ACPM_PLUGIN_ATTACH		BIT(25)
++#define ACPM_PLUGIN_DETACH		BIT(24)
+ 
+ /**
+  * struct acpm_shmem - shared memory configuration information.
+- * @reserved:	unused fields.
++ * @plugins:	offset to array of struct acpm_plugin_shmem.
++ * @num_plugins: number of plugins.
+  * @chans:	offset to array of struct acpm_chan_shmem.
+  * @reserved1:	unused fields.
+  * @num_chans:	number of channels.
+  */
+ struct acpm_shmem {
+-	u32 reserved[2];
++	u32 plugins;
++	u32 num_plugins;
+ 	u32 chans;
+ 	u32 reserved1[3];
+ 	u32 num_chans;
+ };
+ 
++/**
++ * struct acpm_plugin_shmem - descriptor of a part of the firmware that can be
++ * replaced at runtime. This is the layout of the Exynos 8895.
++ *
++ * @id:		plugin ID.
++ * @base:	offset of the code in SRAM. Bit 0 marks Thumb code.
++ * @reserved:	unused fields.
++ * @attached:	whether the firmware runs the plugin.
++ * @reserved1:	unused fields.
++ * @size:	size of the code.
++ * @reserved2:	unused fields.
++ */
++struct acpm_plugin_shmem {
++	u32 id;
++	u32 base;
++	u32 reserved[5];
++	u8 attached;
++	u8 reserved1[3];
++	u32 size;
++	u32 reserved2[2];
++};
++
+ /**
+  * struct acpm_chan_shmem - descriptor of a shared memory channel.
+  *
+@@ -182,10 +212,13 @@ struct acpm_info {
+ /**
+  * struct acpm_match_data - of_device_id data.
+  * @initdata_base:	offset in SRAM where the channels configuration resides.
+- * @acpm_clk_dev_name:	base name for the ACPM clocks device that we're registering.
++ * @num_chans_offset:	offset of the number of channels in that configuration.
++ * @acpm_clk_dev_name:	base name for the ACPM clocks device that we're registering,
++ *			or NULL without one.
+  */
+ struct acpm_match_data {
+ 	loff_t initdata_base;
++	size_t num_chans_offset;
+ 	const char *acpm_clk_dev_name;
+ };
+ 
+@@ -619,17 +652,20 @@ static void acpm_free_mbox_chans(void *data)
+  * acpm_channels_init() - initialize channels based on the configuration data in
+  * the shared memory.
+  * @acpm:	pointer to driver data.
++ * @match_data:	layout of the configuration data.
+  *
+  * Return: 0 on success, -errno otherwise.
+  */
+-static int acpm_channels_init(struct acpm_info *acpm)
++static int acpm_channels_init(struct acpm_info *acpm,
++			      const struct acpm_match_data *match_data)
+ {
+ 	struct acpm_shmem __iomem *shmem = acpm->shmem;
+ 	struct acpm_chan_shmem __iomem *chans_shmem;
+ 	struct device *dev = acpm->dev;
+ 	int i, ret;
+ 
+-	acpm->num_chans = readl(&shmem->num_chans);
++	acpm->num_chans = readl((void __iomem *)shmem +
++				match_data->num_chans_offset);
+ 	acpm->chans = devm_kzalloc_objs(dev, *acpm->chans, acpm->num_chans);
+ 	if (!acpm->chans)
+ 		return -ENOMEM;
+@@ -666,6 +702,79 @@ static int acpm_channels_init(struct acpm_info *acpm)
+ 	return 0;
+ }
+ 
++static int acpm_plugin_switch(struct acpm_handle *handle,
++			      unsigned int acpm_chan_id, u32 id, bool attach)
++{
++	struct acpm_xfer xfer;
++	u32 cmd[4] = {0};
++
++	cmd[0] = (attach ? ACPM_PLUGIN_ATTACH : ACPM_PLUGIN_DETACH) |
++		 FIELD_PREP(ACPM_PLUGIN_ID, id);
++	acpm_set_xfer(&xfer, cmd, ARRAY_SIZE(cmd), acpm_chan_id, true);
++
++	return acpm_do_xfer(handle, &xfer);
++}
++
++/**
++ * acpm_plugin_replace() - replace a part of the firmware that runs on the APM.
++ * @handle:	pointer to the acpm handle.
++ * @acpm_chan_id: mailbox channel of the framework.
++ * @old_id:	plugin that occupies the memory.
++ * @id:		plugin to load and start.
++ * @data:	code of the plugin.
++ * @size:	size of the code.
++ *
++ * The bootloader starts a plugin for DVFS that ignores all requests. The one
++ * that works has the same place in SRAM.
++ *
++ * Return: 0 on success or if the plugin already runs, -errno otherwise.
++ */
++static int acpm_plugin_replace(struct acpm_handle *handle,
++			       unsigned int acpm_chan_id, u32 old_id, u32 id,
++			       const void *data, size_t size)
++{
++	struct acpm_info *acpm = handle_to_acpm_info(handle);
++	struct acpm_plugin_shmem __iomem *plugins, *old, *new;
++	void __iomem *base;
++	size_t i;
++	int ret;
++
++	if (max(old_id, id) >= readl(&acpm->shmem->num_plugins))
++		return -EINVAL;
++
++	plugins = acpm->sram_base + readl(&acpm->shmem->plugins);
++	old = &plugins[old_id];
++	new = &plugins[id];
++
++	if (readb(&new->attached))
++		return 0;
++
++	if (readl(&new->id) != id || readl(&new->size) != size ||
++	    readl(&new->base) != readl(&old->base) || size % sizeof(u32))
++		return -EINVAL;
++
++	base = acpm->sram_base + (readl(&new->base) & ~1U);
++
++	if (readb(&old->attached)) {
++		ret = acpm_plugin_switch(handle, acpm_chan_id, old_id, false);
++		if (ret)
++			return ret;
++		if (readb(&old->attached))
++			return -EBUSY;
++	}
++
++	__iowrite32_copy(base, data, size / sizeof(u32));
++	for (i = 0; i < size; i += sizeof(u32))
++		if (readl(base + i) != get_unaligned_le32(data + i))
++			return -EIO;
++
++	ret = acpm_plugin_switch(handle, acpm_chan_id, id, true);
++	if (ret)
++		return ret;
++
++	return readb(&new->attached) ? 0 : -EIO;
++}
++
+ static void acpm_clk_pdev_unregister(void *data)
+ {
+ 	platform_device_unregister(data);
+@@ -695,6 +804,10 @@ static const struct acpm_ops exynos_acpm_driver_ops = {
+ 		.suspend = acpm_tmu_suspend,
+ 		.resume = acpm_tmu_resume,
+ 	},
++
++	.plugin = {
++		.replace = acpm_plugin_replace,
++	},
+ };
+ 
+ static int acpm_probe(struct platform_device *pdev)
+@@ -733,7 +846,7 @@ static int acpm_probe(struct platform_device *pdev)
+ 	acpm->shmem = acpm->sram_base + match_data->initdata_base;
+ 	acpm->dev = dev;
+ 
+-	ret = acpm_channels_init(acpm);
++	ret = acpm_channels_init(acpm, match_data);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -741,6 +854,9 @@ static int acpm_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, acpm);
+ 
++	if (!match_data->acpm_clk_dev_name)
++		return devm_of_platform_populate(dev);
++
+ 	acpm_clk_pdev = platform_device_register_data(dev,
+ 						match_data->acpm_clk_dev_name,
+ 						PLATFORM_DEVID_NONE, NULL, 0);
+@@ -877,14 +993,25 @@ EXPORT_SYMBOL_GPL(devm_acpm_get_by_phandle);
+ 
+ static const struct acpm_match_data acpm_gs101 = {
+ 	.initdata_base = ACPM_GS101_INITDATA_BASE,
++	.num_chans_offset = offsetof(struct acpm_shmem, num_chans),
+ 	.acpm_clk_dev_name = "gs101-acpm-clk",
+ };
+ 
++static const struct acpm_match_data acpm_exynos8895 = {
++	.initdata_base = ACPM_EXYNOS8895_INITDATA_BASE,
++	/* The number of channels follows the offset of the channels. */
++	.num_chans_offset = offsetof(struct acpm_shmem, reserved1),
++};
++
+ static const struct of_device_id acpm_match[] = {
+ 	{
+ 		.compatible = "google,gs101-acpm-ipc",
+ 		.data = &acpm_gs101,
+ 	},
++	{
++		.compatible = "samsung,exynos8895-acpm-ipc",
++		.data = &acpm_exynos8895,
++	},
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, acpm_match);
+diff --git a/include/linux/firmware/samsung/exynos-acpm-protocol.h b/include/linux/firmware/samsung/exynos-acpm-protocol.h
+index c6b35c0..f89c0e2 100644
+--- a/include/linux/firmware/samsung/exynos-acpm-protocol.h
++++ b/include/linux/firmware/samsung/exynos-acpm-protocol.h
+@@ -51,10 +51,16 @@ struct acpm_tmu_ops {
+ 	int (*resume)(struct acpm_handle *handle, unsigned int acpm_chan_id);
+ };
+ 
++struct acpm_plugin_ops {
++	int (*replace)(struct acpm_handle *handle, unsigned int acpm_chan_id,
++		       u32 old_id, u32 id, const void *data, size_t size);
++};
++
+ struct acpm_ops {
+ 	struct acpm_dvfs_ops dvfs;
+ 	struct acpm_pmic_ops pmic;
+ 	struct acpm_tmu_ops tmu;
++	struct acpm_plugin_ops plugin;
+ };
+ 
+ /**
+-- 
+2.56.1
+
