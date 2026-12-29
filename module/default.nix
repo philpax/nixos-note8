@@ -136,10 +136,11 @@ in
     '';
   };
 
-  # The kernel keeps the internal storage active, also when nothing uses it. That takes about 140 mA, a third
-  # of what the phone uses with the screen off. It now sleeps after two seconds without access.
+  # The kernel keeps the internal storage active, also when nothing uses it. That takes about 140 mA. It now
+  # sleeps after 0.2 seconds without access, and an access wakes it in 4 to 9 ms. A longer delay costs power
+  # when the root filesystem is on it: after two seconds, small writes kept it awake for half of the time.
   services.udev.extraRules = ''
-    ACTION=="add|bind", SUBSYSTEM=="scsi", ENV{DEVTYPE}=="scsi_device", KERNELS=="11120000.ufs", ATTR{power/autosuspend_delay_ms}="2000", ATTR{power/control}="auto"
+    ACTION=="add|bind", SUBSYSTEM=="scsi", ENV{DEVTYPE}=="scsi_device", KERNELS=="11120000.ufs", ATTR{power/autosuspend_delay_ms}="200", ATTR{power/control}="auto"
   '';
 
   # Above the default of NixOS, which is a mkDefault, and below a definition in the configuration.

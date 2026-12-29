@@ -16,7 +16,7 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
 | Memory | Runs at 1794 MHz, and at 676 MHz while the panel is off. A higher `min_freq` in `/sys/class/devfreq/memory-frequency` keeps it faster. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
-| Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. The screen stays off after the clock wakes the phone. In the first minute after a start, the phone can take 25 s to suspend, and an alarm in that time does not wake it. The WiFi firmware can crash after a wakeup, and the driver then starts it again. |
+| Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. The screen stays off after the clock wakes the phone. With the screen off, the phone uses about 180 mA awake and 97 mA suspended. The WiFi firmware can crash after a wakeup, and the driver then starts it again. |
 | Audio | The loudspeaker works at 48 kHz, without the speaker protection of the stock firmware. The earpiece and the headphones are routed but not tested. The microphones are not routed. |
 | Waydroid | Works, with the GPU. The module replaces Android's OpenGL driver with a patched one, for 64-bit apps only. |
 | Bluetooth | The driver is present. Not tested. |
