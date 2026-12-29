@@ -1,0 +1,84 @@
+From 2e90d717d23927cf4ab296f931811e8d1cbffa75 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 20:33:41 +0100
+Subject: [PATCH] drm/bridge: exynos8895-decon: stop tearing on plane updates
+
+Each plane update set the bit that forces the registers of the IDMA to
+take effect at once, and nothing cleared it. A new buffer address could
+then take effect while a frame was being sent, and the panel showed parts
+of two frames.
+
+Samsung's driver requests an update for each window, together with the
+global one, and does not force it. Do the same. The hardware then takes
+over the registers of the IDMA and the windows at the start of the next
+frame. Force the update only while the CRTC starts. A flip is complete
+when all requests are clear.
+
+Without the window requests, the hardware takes over only a part of the
+new addresses, and the picture is garbled.
+
+Model: claude-opus-5-6
+---
+ drivers/gpu/drm/bridge/exynos8895-decon.c      | 17 ++++++++++++-----
+ drivers/gpu/drm/bridge/regs-exynos8895-decon.h |  3 +++
+ 2 files changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/bridge/exynos8895-decon.c b/drivers/gpu/drm/bridge/exynos8895-decon.c
+index 1d9f63d..8eddfd8 100644
+--- a/drivers/gpu/drm/bridge/exynos8895-decon.c
++++ b/drivers/gpu/drm/bridge/exynos8895-decon.c
+@@ -420,7 +420,7 @@ static void decon_dsc_setup_encoder(struct exynos8895_decon *decon,
+ static void decon_shadow_update_req(struct exynos8895_decon *decon)
+ {
+ 	decon_write_mask(decon, DECON_SHADOW_REG_UPDATE_REQ,
+-			 DECON_SHADOW_UPDATE_GLOBAL, DECON_SHADOW_UPDATE_GLOBAL);
++			 DECON_SHADOW_UPDATE_ALL, DECON_SHADOW_UPDATE_ALL);
+ }
+ 
+ static int decon_wait_run_status(struct exynos8895_decon *decon, bool run)
+@@ -703,9 +703,16 @@ static void idma_setup_plane(struct exynos8895_decon *decon,
+ 		    DECON_WIN_ENDPTR_X_F(crtc_x + dst_w - 1));
+ 	decon_write(decon, DECON_WIN_PIXEL_COUNT(0), dst_w * dst_h);
+ 
+-	/* latch IDMA shadow registers */
+-	idma_write_mask(decon, IDMA_ENABLE, IDMA_SFR_UPDATE_FORCE,
+-			IDMA_SFR_UPDATE_FORCE);
++	/*
++	 * A forced update latches the IDMA registers at once, which tears when
++	 * a frame is being sent.  Use it only while the CRTC starts.  After
++	 * that, the update request for the windows latches them together with
++	 * the window registers at the next frame start.
++	 */
++	if (!decon->enabled)
++		idma_write_mask(decon, IDMA_ENABLE, IDMA_SFR_UPDATE_FORCE,
++				IDMA_SFR_UPDATE_FORCE);
++	idma_write_mask(decon, IDMA_ENABLE, 0, IDMA_SFR_UPDATE_FORCE);
+ }
+ 
+ /* ------------------------------------------------------------------ */
+@@ -753,7 +760,7 @@ static irqreturn_t decon_irq_handler(int irq, void *dev_id)
+ 		spin_lock(&decon->drm.event_lock);
+ 		if (decon->event &&
+ 		    !(decon_read(decon, DECON_SHADOW_REG_UPDATE_REQ) &
+-		      DECON_SHADOW_UPDATE_GLOBAL)) {
++		      DECON_SHADOW_UPDATE_ALL)) {
+ 			drm_crtc_send_vblank_event(&decon->crtc, decon->event);
+ 			drm_crtc_vblank_put(&decon->crtc);
+ 			decon->event = NULL;
+diff --git a/drivers/gpu/drm/bridge/regs-exynos8895-decon.h b/drivers/gpu/drm/bridge/regs-exynos8895-decon.h
+index e7176c2..98d4f39 100644
+--- a/drivers/gpu/drm/bridge/regs-exynos8895-decon.h
++++ b/drivers/gpu/drm/bridge/regs-exynos8895-decon.h
+@@ -50,6 +50,9 @@
+ 
+ #define DECON_SHADOW_REG_UPDATE_REQ	0x0060
+ #define DECON_SHADOW_UPDATE_GLOBAL	BIT(31)
++#define DECON_SHADOW_UPDATE_WINDOWS	GENMASK(5, 0)
++#define DECON_SHADOW_UPDATE_ALL		(DECON_SHADOW_UPDATE_GLOBAL | \
++					 DECON_SHADOW_UPDATE_WINDOWS)
+ 
+ #define DECON_HW_SW_TRIG_CONTROL	0x0070
+ #define DECON_HW_TRIG_SEL_FROM_DDI0	(0 << 24)
+-- 
+2.56.1
+
