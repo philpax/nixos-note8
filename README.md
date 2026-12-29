@@ -9,18 +9,23 @@ The hardware support comes from [postmarketos-note8-RIL](https://github.com/athu
 | Feature | State |
 | --- | --- |
 | Boot, SSH over USB and WiFi | Works |
+| WiFi | Works. The original project reports a restart after 5 to 10 minutes of downloads at full speed, and no connection to a 5 GHz network with WPA3. Neither is checked with this kernel. |
+| USB | Works as a device only, at USB 2.0 speed. The phone cannot use keyboards, storage, or displays on its port. |
 | microSD | Works at UHS SDR50, about 37 MB/s |
 | Internal storage | Works, about 330 MB/s. The root filesystem can be on it. |
-| Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. |
+| Display, touch, and GPU | Work. Phosh and Firefox render on the Mali-G71 at 1440x2960 and 60 Hz. The kernel logs GPU job faults while windows change size. The cause is not known. |
 | S Pen | Works, with pressure, tilt, the button, and the switch in the slot |
 | CPU | Idle cores power down. The voltages follow the speed group that is fused into the chip. |
-| Memory | Runs at 1794 MHz, and at 676 MHz while the panel is off. A higher `min_freq` in `/sys/class/devfreq/memory-frequency` keeps it faster. |
+| Memory | Runs at 1794 MHz, and at 676 MHz while the panel is off. A higher `min_freq` in `/sys/class/devfreq/memory-frequency` keeps it faster. Memory tests at 676 MHz and with changing speeds passed, but they took only 6 minutes. |
 | Charging | 500 mA from a USB port works. USB PD at 9 V is not tested. |
 | Suspend | Works with `s2idle`, but is off by default. The power key, the Bixby key, and the clock wake the phone. WiFi is off during suspend, so it cannot. The screen stays off after the clock wakes the phone. With the screen off, the phone uses about 180 mA awake and 97 mA suspended. The WiFi firmware can crash after a wakeup, and the driver then starts it again. |
 | Audio | The loudspeaker works at 48 kHz, without the speaker protection of the stock firmware. The earpiece and the headphones are routed but not tested. The microphones are not routed. |
-| Waydroid | Works, with the GPU. The module replaces Android's OpenGL driver with a patched one, for 64-bit apps only. |
+| Waydroid | Works, with the GPU. The module replaces Android's OpenGL driver with a patched one, for 64-bit apps only. An image with another version of Mesa keeps its own driver, which draws large text as solid blocks. |
 | Bluetooth | The driver is present. Not tested. |
-| Modem | The patches are not ported |
+| Hardware video decoding | The driver is present, but its firmware, `s5p-mfc-v11.fw`, is not included. The stock firmware has it as `mfc_fw.bin`. |
+| Modem | The patches are not ported, so there are no calls, SMS, or mobile data |
+| Cameras, motion and light sensors, vibration, fingerprint reader, NFC, GPS | Not supported. The device tree does not describe them. |
+| Disk encryption | Not supported. The initramfs cannot unlock a root filesystem. |
 
 The module does not select a desktop. With Phosh, `services.desktopManager.phosh.phocConfig.outputs.DSI-1.scale = 3;` gives a usable size.
 
@@ -67,7 +72,7 @@ The build needs an x86_64 NixOS machine with `boot.binfmt.emulatedSystems = [ "a
 
 5. Connect with `ssh user@172.16.42.1`.
 
-To return to Android, flash the `BOOT` image from the stock firmware.
+To return to Android, flash the `BOOT` image from the stock firmware. This is not enough after a move to the internal storage, which erases the data of Android.
 
 ## Internal storage
 
@@ -94,8 +99,9 @@ If the initramfs does not find the root filesystem, it opens a root shell on USB
 ## Credits
 
 - [postmarketos-note8-RIL](https://github.com/athulkrishnan97/postmarketos-note8-RIL): kernel patches, uniLoader port, charging service, and research. The build also downloads the Samsung and Broadcom firmware from there.
+- [android_kernel_samsung_universal8895](https://github.com/exynos8895/android_kernel_samsung_universal8895): Samsung's kernel, the reference for the memory driver. The build downloads the firmware that changes the memory speed from there.
 - [uniLoader](https://github.com/ivoszbg/uniLoader): bootloader shim.
 - Karp Arabachyan and Erik Faye-Lund: the [Mesa fix](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47519) for the Mali-G71, backported here.
-- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle and voltage drivers, the display memory fix, the S Pen support, and the Nix code.
+- `claude-opus-5-6`, an AI model, wrote the port to Linux 7.4, the microSD fix, the CPU idle and voltage drivers, the display memory fix, the S Pen support, the memory speed driver, and the Nix code.
 
 The kernel patches are licensed under GPL-2.0, and the Mesa patches under MIT.
