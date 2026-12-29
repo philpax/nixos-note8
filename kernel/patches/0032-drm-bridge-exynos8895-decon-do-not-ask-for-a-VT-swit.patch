@@ -1,0 +1,55 @@
+From cc1e1b3a469f37886604ccc771e799f0fd741663 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Mon, 28 Dec 2026 23:43:20 +0100
+Subject: [PATCH] drm/bridge: exynos8895-decon: do not ask for a VT switch on
+ suspend
+
+Unless a driver says otherwise, the kernel switches to another VT before it
+suspends and back afterwards. The compositor then sets the mode again, which
+turned the screen on after each wakeup, even after one from the RTC.
+
+The driver leaves the display alone during suspend, so tell the PM core that
+no switch is needed. Drivers with fbdev emulation get this from the DRM core.
+
+Model: claude-opus-5-6
+---
+ drivers/gpu/drm/bridge/exynos8895-decon.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/gpu/drm/bridge/exynos8895-decon.c b/drivers/gpu/drm/bridge/exynos8895-decon.c
+index 0e31d69..1d9f63d 100644
+--- a/drivers/gpu/drm/bridge/exynos8895-decon.c
++++ b/drivers/gpu/drm/bridge/exynos8895-decon.c
+@@ -34,6 +34,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/regmap.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
+@@ -1429,6 +1430,13 @@ static int exynos8895_decon_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to register DRM device\n");
+ 
++	/*
++	 * Suspend does not touch the display, so no VT switch is needed. The
++	 * switch would make the compositor set the mode again, which turns the
++	 * screen on after each wakeup, even one from the RTC.
++	 */
++	pm_vt_switch_required(dev, false);
++
+ #if IS_ENABLED(CONFIG_DRM_FBDEV_EMULATION)
+ 	drm_client_setup(&decon->drm, NULL);
+ #endif
+@@ -1451,6 +1459,7 @@ static void exynos8895_decon_remove(struct platform_device *pdev)
+ 
+ 	drm_atomic_helper_shutdown(&decon->drm);
+ 	drm_dev_unregister(&decon->drm);
++	pm_vt_switch_unregister(&pdev->dev);
+ }
+ 
+ static const struct of_device_id exynos8895_decon_of_match[] = {
+-- 
+2.56.1
+
