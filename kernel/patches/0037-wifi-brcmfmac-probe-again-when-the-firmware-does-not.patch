@@ -1,0 +1,145 @@
+From ff5fcc2ffeab598c2a75164470aeba0b9b74b471 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 01:37:03 +0100
+Subject: [PATCH] wifi: brcmfmac: probe again when the firmware does not start
+
+When the firmware crashes while it starts, the driver unbinds itself, and WiFi
+stays off until a restart or a manual bind. This happens at times on the
+BCM4361 when the chip just got power, after a wakeup from system suspend. It
+never happened in 63 attempts while the chip stayed powered.
+
+Probe the device again, up to three times in a row. Do not try again without a
+firmware file.
+
+In a test of 30 wakeups the firmware crashed once. The next probe started it,
+and WiFi was back 2.5 s later than usual. With a corrupted firmware file, the
+driver gives up after the third retry.
+
+Model: claude-opus-5-6
+---
+ .../broadcom/brcm80211/brcmfmac/pcie.c        | 69 ++++++++++++++++++-
+ 1 file changed, 67 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 126236a..ba95048 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -2173,6 +2173,53 @@ static int brcmf_pcie_read_otp(struct brcmf_pciedev_info *devinfo)
+ #define BRCMF_PCIE_FW_CLM	2
+ #define BRCMF_PCIE_FW_TXCAP	3
+ 
++/*
++ * The firmware of a chip that just got power can crash while it starts. It
++ * usually starts on the next try, so probe the device again.
++ */
++#define BRCMF_PCIE_SETUP_RETRIES	3
++
++struct brcmf_pcie_retry {
++	struct work_struct work;
++	struct device *dev;
++};
++
++static struct workqueue_struct *brcmf_pcie_retry_wq;
++static atomic_t brcmf_pcie_retries = ATOMIC_INIT(BRCMF_PCIE_SETUP_RETRIES);
++
++static void brcmf_pcie_retry_work(struct work_struct *work)
++{
++	struct brcmf_pcie_retry *retry =
++		container_of(work, struct brcmf_pcie_retry, work);
++	int err;
++
++	err = device_reprobe(retry->dev);
++	if (err)
++		dev_err(retry->dev, "cannot probe again: %d\n", err);
++
++	put_device(retry->dev);
++	kfree(retry);
++}
++
++static bool brcmf_pcie_retry_setup(struct device *dev)
++{
++	struct brcmf_pcie_retry *retry;
++
++	if (atomic_dec_if_positive(&brcmf_pcie_retries) < 0)
++		return false;
++
++	retry = kzalloc_obj(*retry);
++	if (!retry)
++		return false;
++
++	dev_warn(dev, "the firmware did not start, trying again\n");
++	INIT_WORK(&retry->work, brcmf_pcie_retry_work);
++	retry->dev = get_device(dev);
++	queue_work(brcmf_pcie_retry_wq, &retry->work);
++
++	return true;
++}
++
+ static void brcmf_pcie_setup(struct device *dev, int ret,
+ 			     struct brcmf_fw_request *fwreq)
+ {
+@@ -2182,6 +2229,7 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
+ 	struct brcmf_pciedev *pcie_bus_dev;
+ 	struct brcmf_pciedev_info *devinfo;
+ 	struct brcmf_commonring **flowrings;
++	bool have_fw = false;
+ 	u32 i, nvram_len;
+ 
+ 	bus = dev_get_drvdata(dev);
+@@ -2192,6 +2240,7 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
+ 	if (ret)
+ 		goto fail;
+ 
++	have_fw = true;
+ 	brcmf_pcie_attach(devinfo);
+ 
+ 	fw = fwreq->items[BRCMF_PCIE_FW_CODE].binary;
+@@ -2262,13 +2311,16 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
+ 
+ 	brcmf_pcie_fwcon_timer(devinfo, true);
+ 
++	atomic_set(&brcmf_pcie_retries, BRCMF_PCIE_SETUP_RETRIES);
++
+ 	return;
+ 
+ fail:
+ 	brcmf_err(bus, "Dongle setup failed\n");
+ 	brcmf_pcie_bus_console_read(devinfo, true);
+ 	brcmf_fw_crashed(dev);
+-	device_release_driver(dev);
++	if (!have_fw || !brcmf_pcie_retry_setup(dev))
++		device_release_driver(dev);
+ }
+ 
+ static struct brcmf_fw_request *
+@@ -2856,8 +2908,20 @@ static struct pci_driver brcmf_pciedrvr = {
+ 
+ int brcmf_pcie_register(void)
+ {
++	int err;
++
+ 	brcmf_dbg(PCIE, "Enter\n");
+-	return pci_register_driver(&brcmf_pciedrvr);
++
++	brcmf_pcie_retry_wq = alloc_workqueue("brcmf_pcie_retry",
++					      WQ_UNBOUND | WQ_FREEZABLE, 0);
++	if (!brcmf_pcie_retry_wq)
++		return -ENOMEM;
++
++	err = pci_register_driver(&brcmf_pciedrvr);
++	if (err)
++		destroy_workqueue(brcmf_pcie_retry_wq);
++
++	return err;
+ }
+ 
+ 
+@@ -2865,4 +2929,5 @@ void brcmf_pcie_exit(void)
+ {
+ 	brcmf_dbg(PCIE, "Enter\n");
+ 	pci_unregister_driver(&brcmf_pciedrvr);
++	destroy_workqueue(brcmf_pcie_retry_wq);
+ }
+-- 
+2.56.1
+

@@ -1,0 +1,37 @@
+From dd8d2be45df50dcffca0b476ee0d84cc072faabb Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 01:37:03 +0100
+Subject: [PATCH] PCI: exynos: wait as long as Samsung after powering the WiFi
+ chip
+
+Samsung's driver for the BCM4361 waits 200 ms after it powers the chip, and
+this one waited 100 ms. Sleep instead of blocking the CPU.
+
+This does not prevent the crash of the WiFi firmware after a wakeup from system
+suspend. It happened on 1 of 9 wakeups before and on 1 of 30 with this change,
+which is too few to tell whether it helps.
+
+Model: claude-opus-5-6
+---
+ drivers/pci/controller/dwc/pci-exynos.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pci-exynos.c b/drivers/pci/controller/dwc/pci-exynos.c
+index 1f1067e..bbad42f 100644
+--- a/drivers/pci/controller/dwc/pci-exynos.c
++++ b/drivers/pci/controller/dwc/pci-exynos.c
+@@ -364,8 +364,9 @@ static int exynos8895_pcie_host_init(struct dw_pcie_rp *pp)
+ 	dev_info(ep->pci.dev, "DBG: perst set ok\n");
+ 	gpiod_set_value_cansleep(ep->wlan_en_gpio, 1);
+ 	dev_info(ep->pci.dev, "DBG: wlan_en set ok\n");
+-	mdelay(100);
+-	dev_info(ep->pci.dev, "DBG: after mdelay\n");
++	/* Samsung's driver for the WiFi chip waits this long. */
++	msleep(200);
++	dev_info(ep->pci.dev, "DBG: after msleep\n");
+ 
+ 	dev_info(ep->pci.dev, "DBG: pre sysreg read\n");
+ 	val = readl(sysreg + 0x0);
+-- 
+2.56.1
+
