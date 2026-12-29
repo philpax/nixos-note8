@@ -38,6 +38,19 @@
         };
       };
       firmware = pkgs.callPackage ./module/firmware.nix { inherit postmarketos-note8; };
+      waydroidMesa = pkgs.callPackage ./mesa/android.nix {
+        # nixpkgs' other toolchain for Android has the license of Google's SDK, which each user has to accept.
+        androidPkgs = import nixpkgs {
+          localSystem = buildSystem;
+          crossSystem = {
+            config = "aarch64-unknown-linux-android";
+            androidSdkVersion = "30";
+            androidNdkVersion = "30";
+            useAndroidPrebuilt = false;
+            useLLVM = true;
+          };
+        };
+      };
       mkBootImage = pkgs.callPackage ./boot-image {
         initramfs = pkgs.callPackage ./initramfs { inherit (aarch64Static) busybox runCommandCC; };
         uniloader = cross.callPackage ./uniloader {
@@ -52,13 +65,14 @@
           kernel
           firmware
           mkBootImage
+          waydroidMesa
           postmarketos-note8
           ;
         buildPkgs = pkgs;
       };
 
       packages.${buildSystem} = {
-        inherit kernel firmware;
+        inherit kernel firmware waydroidMesa;
         # Stops in the initramfs with a shell on USB. It needs no root filesystem.
         debug-boot-image = mkBootImage {
           inherit kernel;

@@ -6,6 +6,7 @@
   kernel,
   firmware,
   mkBootImage,
+  waydroidMesa,
   buildPkgs,
   postmarketos-note8,
 }:
@@ -38,6 +39,7 @@ in
     (import ./charging.nix {
       greatlte-charging = pkgs.callPackage ./charging-package.nix { inherit postmarketos-note8; };
     })
+    (import ./waydroid.nix { inherit waydroidMesa; })
   ];
 
   nixpkgs.hostPlatform = mkDefault "aarch64-linux";
