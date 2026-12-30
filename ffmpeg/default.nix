@@ -23,5 +23,6 @@ in
     patches = (old.patches or [ ]) ++ [
       ./patches/0001-v4l2-drmprime.patch
       ./patches/0002-v4l2m2m-keep-timestamps-without-a-time-base.patch
+      ./patches/0003-v4l2m2m-pass-on-the-HDR-metadata-of-HEVC.patch
     ];
   })

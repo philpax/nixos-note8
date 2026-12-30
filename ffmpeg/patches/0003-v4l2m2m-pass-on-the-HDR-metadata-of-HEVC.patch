@@ -1,0 +1,175 @@
+From b14d5c7862b55ff43e1f71b7d21087f8ed67a60c Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Wed, 30 Dec 2026 11:19:58 +0100
+Subject: [PATCH] avcodec/v4l2_m2m_dec: pass on the HDR metadata of HEVC
+
+V4L2 has no way for a stateful decoder to report the mastering display and the
+content light level. Without them, players assume a peak of 10000 nits for PQ
+video, and show it darker than with the software decoder.
+
+Read both from the SEI messages before the first slice of each packet, and let
+ff_decode_frame_props() add them to the frames, together with the side data of
+the container. The timestamps still come from the V4L2 buffers.
+---
+ configure                 |  2 +-
+ libavcodec/v4l2_m2m_dec.c | 97 +++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 95 insertions(+), 4 deletions(-)
+
+diff --git a/configure b/configure
+index e84734e..08f1205 100755
+--- a/configure
++++ b/configure
+@@ -3649,7 +3649,7 @@ hevc_vaapi_encoder_deps="VAEncPictureParameterBufferHEVC"
+ hevc_vaapi_encoder_select="atsc_a53 cbs_h265 vaapi_encode"
+ hevc_vulkan_encoder_select="atsc_a53 cbs_h265 vulkan_encode"
+ hevc_v4l2m2m_decoder_deps="v4l2_m2m hevc_v4l2_m2m"
+-hevc_v4l2m2m_decoder_select="hevc_mp4toannexb_bsf"
++hevc_v4l2m2m_decoder_select="hevc_mp4toannexb_bsf hevcparse hevc_sei"
+ hevc_v4l2m2m_encoder_deps="v4l2_m2m hevc_v4l2_m2m"
+ mjpeg_cuvid_decoder_deps="cuvid"
+ mjpeg_qsv_decoder_select="qsvdec"
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 3d6a3a5..7a90e84 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -37,6 +37,12 @@
+ #include "libavcodec/internal.h"
+ #include "libavcodec/hwconfig.h"
+ 
++#include "config_components.h"
++#include "bytestream.h"
++#include "h2645_parse.h"
++#include "h2645_sei.h"
++#include "startcode.h"
++#include "hevc/hevc.h"
+ #include "v4l2_context.h"
+ #include "v4l2_m2m.h"
+ #include "v4l2_fmt.h"
+@@ -146,10 +152,89 @@ static int v4l2_prepare_decoder(V4L2m2mContext *s)
+     return 0;
+ }
+ 
++#if CONFIG_HEVC_V4L2M2M_DECODER
++/*
++ * V4L2 drivers do not report HDR metadata. Read it from the SEI messages before
++ * the first slice, so that ff_decode_frame_props() adds it to the frames.
++ */
++static int v4l2_hevc_read_hdr_metadata(AVCodecContext *avctx, const AVPacket *pkt)
++{
++    const uint8_t *p = pkt->data, *end = pkt->data + pkt->size;
++    H2645Packet nals = { 0 };
++    H2645SEI sei = { 0 };
++    uint32_t state = -1;
++    int ret;
++
++    /* leave out the slices, which are most of the data */
++    while (p < end) {
++        p = avpriv_find_start_code(p, end, &state);
++        if ((state & 0xffffff00) != 0x100)
++            break;
++        if (((state >> 1) & 0x3f) < HEVC_NAL_VPS)
++            end = p - 4;
++    }
++    if (end - pkt->data < 4)
++        return 0;
++
++    ret = ff_h2645_packet_split(&nals, pkt->data, end - pkt->data, avctx, 0,
++                                AV_CODEC_ID_HEVC, H2645_FLAG_SMALL_PADDING);
++    for (int i = 0; ret >= 0 && i < nals.nb_nals; i++) {
++        GetByteContext gb;
++
++        if (nals.nals[i].type != HEVC_NAL_SEI_PREFIX || nals.nals[i].size < 2)
++            continue;
++
++        bytestream2_init(&gb, nals.nals[i].data + 2, nals.nals[i].size - 2);
++        while (bytestream2_get_bytes_left(&gb) >= 2) {
++            unsigned type = 0, size = 0, byte;
++            GetByteContext payload;
++
++            do {
++                byte  = bytestream2_get_byte(&gb);
++                type += byte;
++            } while (byte == 0xff);
++            do {
++                byte  = bytestream2_get_byte(&gb);
++                size += byte;
++            } while (byte == 0xff);
++            if (size > bytestream2_get_bytes_left(&gb))
++                break;
++
++            if (type == SEI_TYPE_MASTERING_DISPLAY_COLOUR_VOLUME ||
++                type == SEI_TYPE_CONTENT_LIGHT_LEVEL_INFO) {
++                bytestream2_init(&payload, gb.buffer, size);
++                ff_h2645_sei_message_decode(&sei, type, AV_CODEC_ID_HEVC, NULL,
++                                            &payload, avctx);
++            }
++            bytestream2_skip(&gb, size);
++        }
++    }
++    ff_h2645_packet_uninit(&nals);
++
++    if (sei.mastering_display.present)
++        av_frame_side_data_remove(&avctx->decoded_side_data,
++                                  &avctx->nb_decoded_side_data,
++                                  AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
++    if (sei.content_light.present)
++        av_frame_side_data_remove(&avctx->decoded_side_data,
++                                  &avctx->nb_decoded_side_data,
++                                  AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
++
++    return ret < 0 ? ret : ff_h2645_sei_to_context(avctx, &sei);
++}
++#endif
++
++static int v4l2_dequeue_frame(AVCodecContext *avctx, AVFrame *frame, int timeout)
++{
++    V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
++    int ret = ff_v4l2_context_dequeue_frame(&s->capture, frame, timeout);
++
++    return ret < 0 ? ret : ff_decode_frame_props(avctx, frame);
++}
++
+ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+-    V4L2Context *const capture = &s->capture;
+     V4L2Context *const output = &s->output;
+     int ret;
+ 
+@@ -157,10 +242,15 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+         ret = ff_decode_get_packet(avctx, &s->buf_pkt);
+         if (ret < 0) {
+             if (ret == AVERROR(EAGAIN))
+-                return ff_v4l2_context_dequeue_frame(capture, frame, 0);
++                return v4l2_dequeue_frame(avctx, frame, 0);
+             else if (ret != AVERROR_EOF)
+                 return ret;
+         }
++#if CONFIG_HEVC_V4L2M2M_DECODER
++        if (avctx->codec_id == AV_CODEC_ID_HEVC && s->buf_pkt.size &&
++            v4l2_hevc_read_hdr_metadata(avctx, &s->buf_pkt) < 0)
++            av_log(avctx, AV_LOG_WARNING, "cannot read the HDR metadata\n");
++#endif
+     }
+ 
+     if (s->draining)
+@@ -185,7 +275,7 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+     }
+ 
+ dequeue:
+-    return ff_v4l2_context_dequeue_frame(capture, frame, -1);
++    return v4l2_dequeue_frame(avctx, frame, -1);
+ fail:
+     av_packet_unref(&s->buf_pkt);
+     return ret;
+@@ -335,6 +425,7 @@ static const AVCodecHWConfigInternal *v4l2_m2m_hw_configs[] = {
+         .bsfs           = bsf_name, \
+         .p.capabilities = AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_DELAY | AV_CODEC_CAP_AVOID_PROBING, \
+         .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | \
++                          FF_CODEC_CAP_SETS_FRAME_PROPS | \
+                           FF_CODEC_CAP_INIT_CLEANUP, \
+         .p.wrapper_name = "v4l2m2m", \
+         CODEC_PIXFMTS_ARRAY(v4l2_m2m_pix_fmts), \
+-- 
+2.56.1
+
