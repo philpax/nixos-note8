@@ -1,0 +1,249 @@
+From a2c422ce24f69934d52fc8ba09f5728963f14b50 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 22:59:57 +0100
+Subject: [PATCH] media: s5p-mfc: support players that show frames without a
+ copy
+
+FFmpeg based players such as Firefox and mpv need more from the driver than
+FFmpeg itself. These changes are from the s5p-mfc patches by proshiv85-byte
+for the same chip (https://github.com/proshiv85-byte/dream2lte-mainline),
+adapted to this version of the driver:
+
+- Offer decoded frames as NV12 in a single buffer, and list that format
+  first. The V4L2 support of Firefox takes no other one.
+- Allow 16 more buffers than the decoder needs instead of 5. Firefox queues
+  more frames than that before it shows them, and the decoder ran out.
+- Accept V4L2_DEC_CMD_START after a drain, for loops and seeks. Return one
+  empty buffer at the end of a drain and keep the others queued.
+- Give frames that are decoded now and displayed later the timestamp of
+  their source buffer.
+
+The output for H.264, HEVC, VP8 and VP9 is identical to software decoding,
+for H.264 and HEVC from 256x144 to 3840x2160.
+
+Model: claude-opus-5-6
+---
+ .../media/platform/samsung/s5p-mfc/s5p_mfc.c  | 25 +++++++-
+ .../platform/samsung/s5p-mfc/s5p_mfc_common.h |  8 +++
+ .../platform/samsung/s5p-mfc/s5p_mfc_dec.c    | 61 +++++++++++++++++--
+ .../platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c |  1 +
+ 4 files changed, 87 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index a5a596e..56f9fb8 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -261,6 +261,14 @@ static void s5p_mfc_handle_frame_all_extracted(struct s5p_mfc_ctx *ctx)
+ 
+ 		ctx->dec_dst_flag &= ~(1 << dst_buf->b->vb2_buf.index);
+ 		vb2_buffer_done(&dst_buf->b->vb2_buf, VB2_BUF_STATE_DONE);
++
++		/*
++		 * One empty buffer marks the end of the stream; the others
++		 * stay queued for when decoding is restarted after the drain
++		 * (V4L2_DEC_CMD_START), which applications do not requeue.
++		 */
++		if (IS_MFCV10_PLUS(dev))
++			break;
+ 	}
+ }
+ 
+@@ -363,10 +371,16 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
+ 			else
+ 				dst_buf->b->field =
+ 							V4L2_FIELD_INTERLACED;
+-			vb2_set_plane_payload(&dst_buf->b->vb2_buf, 0,
++			if (s5p_mfc_dst_contig(ctx)) {
++				vb2_set_plane_payload(&dst_buf->b->vb2_buf, 0,
++					s5p_mfc_dst_chroma_offset(ctx) +
++					ctx->chroma_size);
++			} else {
++				vb2_set_plane_payload(&dst_buf->b->vb2_buf, 0,
+ 						ctx->luma_size);
+-			vb2_set_plane_payload(&dst_buf->b->vb2_buf, 1,
++				vb2_set_plane_payload(&dst_buf->b->vb2_buf, 1,
+ 						ctx->chroma_size);
++			}
+ 			clear_bit(dst_buf->b->vb2_buf.index,
+ 							&ctx->dec_dst_flag);
+ 
+@@ -430,7 +444,12 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
+ 		}
+ 	}
+ 
+-	if (dec_frame_status == S5P_FIMV_DEC_STATUS_DECODING_DISPLAY)
++	/*
++	 * A frame was decoded, displayed now or (reordered) later: it gets
++	 * the timestamp of its source buffer either way.
++	 */
++	if (dec_frame_status == S5P_FIMV_DEC_STATUS_DECODING_DISPLAY ||
++	    dec_frame_status == S5P_FIMV_DEC_STATUS_DECODING_ONLY)
+ 		s5p_mfc_handle_frame_copy_time(ctx);
+ 
+ 	/* A frame has been decoded and is in the buffer  */
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+index b08524d..31a2e45 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+@@ -44,6 +44,7 @@
+ 
+ /* MFC definitions */
+ #define MFC_MAX_EXTRA_DPB       5
++#define MFC_MAX_EXTRA_DPB_V10	16
+ #define MFC_MAX_BUFFERS		32
+ #define MFC_NUM_CONTEXTS	4
+ /* Interrupt timeout */
+@@ -794,6 +795,13 @@ extern unsigned int mfc_v11_dec_opts, mfc_v11_sei;
+ #define IS_MFCV11(dev)		((dev)->variant->version == 0xB0)
+ #define IS_MFCV11_PLUS(dev)	((dev)->variant->version >= 0xB0)
+ #define IS_MFCV12(dev)		((dev)->variant->version >= 0xC0)
++
++/*
++ * Decoded frames in a single buffer (V4L2_PIX_FMT_NV12): the chroma plane
++ * follows the luma plane at bytesperline * height, as applications expect.
++ */
++#define s5p_mfc_dst_contig(ctx)	((ctx)->dst_fmt->num_planes == 1)
++#define s5p_mfc_dst_chroma_offset(ctx)	((ctx)->stride[0] * (ctx)->buf_height)
+ #define FW_HAS_E_MIN_SCRATCH_BUF(dev) (IS_MFCV10_PLUS(dev))
+ 
+ #define MFC_V5_BIT	BIT(0)
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index 3cf4cc9..b1c5c23 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -42,6 +42,17 @@ static const struct s5p_mfc_fmt formats[] = {
+ 		.num_planes	= 2,
+ 		.versions	= MFC_V5_BIT,
+ 	},
++	/*
++	 * Listed first, so that applications that take the first format
++	 * (FFmpeg) get a single buffer, which some (Firefox) require.
++	 */
++	{
++		.fourcc		= V4L2_PIX_FMT_NV12,
++		.codec_mode	= S5P_MFC_CODEC_NONE,
++		.type		= MFC_FMT_RAW,
++		.num_planes	= 1,
++		.versions	= MFC_V10PLUS_BITS,
++	},
+ 	{
+ 		.fourcc		= V4L2_PIX_FMT_NV12M,
+ 		.codec_mode	= S5P_MFC_CODEC_NONE,
+@@ -377,6 +388,9 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 		pix_mp->plane_fmt[0].sizeimage = ctx->luma_size;
+ 		pix_mp->plane_fmt[1].bytesperline = ctx->stride[1];
+ 		pix_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
++		if (s5p_mfc_dst_contig(ctx))
++			pix_mp->plane_fmt[0].sizeimage =
++				s5p_mfc_dst_chroma_offset(ctx) + ctx->chroma_size;
+ 		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
+ 				V4L2_PIX_FMT_YVU420M) {
+ 			pix_mp->plane_fmt[2].bytesperline = ctx->stride[2];
+@@ -906,6 +920,22 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
+ 			spin_unlock_irqrestore(&dev->irqlock, flags);
+ 		}
+ 		break;
++	case V4L2_DEC_CMD_START:
++		if (cmd->flags != 0)
++			return -EINVAL;
++
++		/* resume decoding after a drain, as when streaming restarts */
++		spin_lock_irqsave(&dev->irqlock, flags);
++		if (ctx->state == MFCINST_FINISHING ||
++		    ctx->state == MFCINST_FINISHED)
++			ctx->state = MFCINST_RUNNING;
++		/* restarting the OUTPUT queue may have resumed already */
++		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
++		if (s5p_mfc_ctx_ready(ctx))
++			set_work_bit_irqsave(ctx);
++		spin_unlock_irqrestore(&dev->irqlock, flags);
++		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -958,6 +988,7 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
+ 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(vq);
+ 	struct s5p_mfc_dev *dev = ctx->dev;
+ 	const struct v4l2_format_info *format;
++	unsigned int extra;
+ 
+ 	/* Video output for decoding (source)
+ 	 * this can be set after getting an instance */
+@@ -979,13 +1010,20 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
+ 			mfc_err("invalid format\n");
+ 			return -EINVAL;
+ 		}
+-		*plane_count = format->comp_planes;
++		*plane_count = format->mem_planes;
+ 
+ 		/* Setup buffer count */
+ 		if (*buf_count < ctx->pb_count)
+ 			*buf_count = ctx->pb_count;
+-		if (*buf_count > ctx->pb_count + MFC_MAX_EXTRA_DPB)
+-			*buf_count = ctx->pb_count + MFC_MAX_EXTRA_DPB;
++		/*
++		 * Players that queue decoded frames before showing them
++		 * (Firefox holds more than MFC_MAX_EXTRA_DPB) would starve
++		 * the decoder: allow more on v10+.
++		 */
++		extra = IS_MFCV10_PLUS(dev) ? MFC_MAX_EXTRA_DPB_V10 :
++					      MFC_MAX_EXTRA_DPB;
++		if (*buf_count > ctx->pb_count + extra)
++			*buf_count = ctx->pb_count + extra;
+ 		if (*buf_count > MFC_MAX_BUFFERS)
+ 			*buf_count = MFC_MAX_BUFFERS;
+ 	} else {
+@@ -999,6 +1037,8 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
+ 	    vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		psize[0] = ctx->luma_size;
+ 		psize[1] = ctx->chroma_size;
++		if (s5p_mfc_dst_contig(ctx))
++			psize[0] = s5p_mfc_dst_chroma_offset(ctx) + ctx->chroma_size;
+ 		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
+ 				V4L2_PIX_FMT_YVU420M)
+ 			psize[2] = ctx->chroma_size_1;
+@@ -1037,7 +1077,13 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
+ 				return -EINVAL;
+ 			}
+ 		}
+-		if (vb2_plane_size(vb, 0) < ctx->luma_size ||
++		if (s5p_mfc_dst_contig(ctx)) {
++			if (vb2_plane_size(vb, 0) <
++			    s5p_mfc_dst_chroma_offset(ctx) + ctx->chroma_size) {
++				mfc_err("Plane buffer (CAPTURE) is too small\n");
++				return -EINVAL;
++			}
++		} else if (vb2_plane_size(vb, 0) < ctx->luma_size ||
+ 			vb2_plane_size(vb, 1) < ctx->chroma_size) {
+ 			mfc_err("Plane buffer (CAPTURE) is too small\n");
+ 			return -EINVAL;
+@@ -1053,7 +1099,12 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
+ 		ctx->dst_bufs[i].b = vbuf;
+ 		ctx->dst_bufs[i].cookie.raw.luma =
+ 					vb2_dma_contig_plane_dma_addr(vb, 0);
+-		ctx->dst_bufs[i].cookie.raw.chroma =
++		if (s5p_mfc_dst_contig(ctx))
++			ctx->dst_bufs[i].cookie.raw.chroma =
++				ctx->dst_bufs[i].cookie.raw.luma +
++				s5p_mfc_dst_chroma_offset(ctx);
++		else
++			ctx->dst_bufs[i].cookie.raw.chroma =
+ 					vb2_dma_contig_plane_dma_addr(vb, 1);
+ 		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
+ 				V4L2_PIX_FMT_YVU420M) {
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+index 993fa95..75d3534 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+@@ -494,6 +494,7 @@ static void s5p_mfc_dec_calc_dpb_size_v6(struct s5p_mfc_ctx *ctx)
+ 			ctx->img_height, ctx->buf_width, ctx->buf_height);
+ 
+ 	switch (ctx->dst_fmt->fourcc) {
++	case V4L2_PIX_FMT_NV12:
+ 	case V4L2_PIX_FMT_NV12M:
+ 	case V4L2_PIX_FMT_NV21M:
+ 		ctx->stride[0] = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN_V6);
+-- 
+2.56.1
+

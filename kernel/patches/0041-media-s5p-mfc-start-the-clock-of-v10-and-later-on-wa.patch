@@ -1,0 +1,42 @@
+From a3cfe94223ea03f6eb7823a63b21fdcc251890f5 Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Tue, 29 Dec 2026 23:28:29 +0100
+Subject: [PATCH] media: s5p-mfc: start the clock of v10 and later on wakeup
+
+s5p_mfc_init_hw() clears MFC_CLOCK_OFF on v10 and later after it starts the
+RISC. The wakeup from system sleep does not, so the firmware does not start
+when a decoder was open during the sleep:
+
+  s5p_mfc_wait_for_done_dev:30: Interrupt (dev->int_type:0, command:12) timed out
+  s5p_mfc_v8_wait_wakeup:383: Failed to reset MFCV8
+  s5p-mfc 13ce0000.codec: PM: failed to resume: error -5
+
+The watchdog then resets the codec after about 25 seconds. Clear the bit on
+wakeup too, as Samsung's driver does.
+
+On the Exynos8895, a video in mpv continued at 60 frames per second after
+each of 5 wakeups.
+
+Model: claude-opus-5-6
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c
+index 10bd622..ef3e115 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c
+@@ -379,6 +379,10 @@ static int s5p_mfc_v8_wait_wakeup(struct s5p_mfc_dev *dev)
+ 	dev->risc_on = 1;
+ 	mfc_write(dev, 0x1, S5P_FIMV_RISC_ON_V6);
+ 
++	/* As in s5p_mfc_init_hw(): the RISC does not start without its clock */
++	if (IS_MFCV10_PLUS(dev))
++		mfc_write(dev, 0x0, S5P_FIMV_MFC_CLOCK_OFF_V10);
++
+ 	if (s5p_mfc_wait_for_done_dev(dev, S5P_MFC_R2H_CMD_FW_STATUS_RET)) {
+ 		mfc_err("Failed to reset MFCV8\n");
+ 		return -EIO;
+-- 
+2.56.1
+
