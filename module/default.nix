@@ -40,6 +40,7 @@ in
       greatlte-charging = pkgs.callPackage ./charging-package.nix { inherit postmarketos-note8; };
     })
     (import ./waydroid.nix { inherit waydroidMesa; })
+    ./video.nix
   ];
 
   nixpkgs.hostPlatform = mkDefault "aarch64-linux";
