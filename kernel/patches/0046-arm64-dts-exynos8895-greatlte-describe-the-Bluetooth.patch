@@ -1,0 +1,73 @@
+From 0527d6746186440e9337f3c3f6eccf193ab8ed3a Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Wed, 30 Dec 2026 18:17:49 +0100
+Subject: [PATCH 46/46] arm64: dts: exynos8895-greatlte: describe the Bluetooth
+ chip
+
+The chip had power all the time, but nothing attached it to the Bluetooth
+stack. Describe it as a child of its UART, so that the kernel does this at boot,
+loads the firmware, and lets the chip sleep while it is idle.
+
+The power enable pin was a fixed regulator, and the wake pin a GPIO hog. The
+driver now controls both.
+
+Model: claude-opus-5-6
+---
+ .../boot/dts/exynos/exynos8895-greatlte.dts   | 33 +++++++------------
+ 1 file changed, 12 insertions(+), 21 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+index 6d8235d..3cabecd 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-greatlte.dts
+@@ -230,20 +230,6 @@ spen_3v3: regulator-spen {
+ 		/* the stock driver keeps the chip off for at least 10 ms */
+ 		off-on-delay-us = <10000>;
+ 	};
+-
+-	/* Bluetooth chip power enable (BT_EN, gpj1-7), active high */
+-	regulator-bt {
+-		compatible = "regulator-fixed";
+-		regulator-name = "bt-pwr";
+-		regulator-min-microvolt = <3300000>;
+-		regulator-max-microvolt = <3300000>;
+-		gpio = <&gpj1 7 GPIO_ACTIVE_HIGH>;
+-		enable-active-high;
+-		regulator-always-on;
+-		startup-delay-us = <200000>;
+-		pinctrl-names = "default";
+-		pinctrl-0 = <&bt_en>;
+-	};
+ };
+ 
+ /* S Pen digitizer bus: HSI2C_USI02_1 */
+@@ -499,14 +485,19 @@ panel: panel@0 {
+ /* Dedicated Bluetooth UART (UART_BT) */
+ &serial_1 {
+ 	status = "okay";
+-};
+ 
+-&gpj1 {
+-	bt-wake-hog {
+-		gpio-hog;
+-		gpios = <4 GPIO_ACTIVE_HIGH>;
+-		output-high;
+-		line-name = "bt-wake";
++	bluetooth {
++		compatible = "brcm,bcm4347-bt";
++		max-speed = <3000000>;
++
++		shutdown-gpios = <&gpj1 7 GPIO_ACTIVE_HIGH>;
++		device-wakeup-gpios = <&gpj1 4 GPIO_ACTIVE_HIGH>;
++		interrupt-parent = <&gpa2>;
++		interrupts = <3 IRQ_TYPE_EDGE_RISING>;
++		interrupt-names = "host-wakeup";
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&bt_en &bt_btwake &bt_hostwake>;
+ 	};
+ };
+ 
+-- 
+2.56.1
+

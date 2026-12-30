@@ -1,0 +1,57 @@
+From 046725222046d40000e5d2ab885db78206f3d29d Mon Sep 17 00:00:00 2001
+From: Philpax <me@philpax.me>
+Date: Wed, 30 Dec 2026 18:17:49 +0100
+Subject: [PATCH 45/46] Bluetooth: btbcm: add support for the BCM4347B0
+
+This is the Bluetooth part of the BCM4361 WiFi chip, for example in the Galaxy
+Note 8. It reports LMP subversion 0x411a and names itself BCM4347B0. Without an
+entry in the table, btbcm only looks for the generic firmware file BCM.hcd.
+
+The chip starts at 115200 baud and has no other special needs.
+
+Model: claude-opus-5-6
+---
+ .../devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml        | 1 +
+ drivers/bluetooth/btbcm.c                                        | 1 +
+ drivers/bluetooth/hci_bcm.c                                      | 1 +
+ 3 files changed, 3 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml b/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
+index 612d211..9f707d3 100644
+--- a/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
+@@ -28,6 +28,7 @@ properties:
+           - brcm,bcm43430a1-bt
+           - brcm,bcm43438-bt
+           - brcm,bcm4345c5
++          - brcm,bcm4347-bt
+           - brcm,bcm43540-bt
+           - brcm,bcm4335a0
+           - brcm,bcm4349-bt
+diff --git a/drivers/bluetooth/btbcm.c b/drivers/bluetooth/btbcm.c
+index 065536d..4b61472 100644
+--- a/drivers/bluetooth/btbcm.c
++++ b/drivers/bluetooth/btbcm.c
+@@ -519,6 +519,7 @@ static const struct bcm_subver_table bcm_uart_subver_table[] = {
+ 	{ 0x2119, "BCM4373A0"	},	/* 001.001.025 */
+ 	{ 0x2128, "BCM4384A0"	},	/* 001.001.040 */
+ 	{ 0x4119, "BCM4384B0"	},	/* 002.001.025 */
++	{ 0x411a, "BCM4347B0"	},	/* 002.001.026 */
+ 	{ }
+ };
+ 
+diff --git a/drivers/bluetooth/hci_bcm.c b/drivers/bluetooth/hci_bcm.c
+index 83091e5..49a75e9 100644
+--- a/drivers/bluetooth/hci_bcm.c
++++ b/drivers/bluetooth/hci_bcm.c
+@@ -1587,6 +1587,7 @@ static const struct of_device_id bcm_bluetooth_of_match[] = {
+ 	{ .compatible = "brcm,bcm4330-bt" },
+ 	{ .compatible = "brcm,bcm4334-bt" },
+ 	{ .compatible = "brcm,bcm4345c5" },
++	{ .compatible = "brcm,bcm4347-bt" },
+ 	{ .compatible = "brcm,bcm43430a0-bt" },
+ 	{ .compatible = "brcm,bcm43430a1-bt" },
+ 	{ .compatible = "brcm,bcm43438-bt", .data = &bcm43438_device_data },
+-- 
+2.56.1
+
