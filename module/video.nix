@@ -18,6 +18,7 @@ in
       wrapFirefox = prev.wrapFirefox.override { ffmpeg_9 = decoder; };
 
       # Only the library with the decoders is replaced. The output gpu-next, the default, drops more frames here.
+      # Without the fast profile, the GPU is too slow for 4K video with HDR, and becomes 10 degrees hotter.
       mpv = prev.mpv.override {
         extraMakeWrapperArgs = [
           "--prefix"
@@ -25,7 +26,7 @@ in
           ":"
           "${lib.getLib decoder}/lib"
           "--add-flags"
-          "--hwdec=v4l2m2m --vo=gpu"
+          "--hwdec=v4l2m2m --vo=gpu --profile=fast"
         ];
       };
     })
